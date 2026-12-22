@@ -262,6 +262,102 @@ class LauncherTest {
         assertEquals(11, labels(c).size)
     }
 
+    private fun dialog() = ShadowDialog.getLatestDialog().window!!.decorView
+
+    private fun hold(root: View, label: String) {
+        find(root, BlockView::class.java) { it.label == label }!!.performLongClick()
+        settle()
+    }
+
+    private fun makeFolder(c: ActivityController<LauncherActivity>, name: String, vararg apps: String) {
+        press(root(c), "+ Folder")
+        find(dialog(), EditText::class.java)!!.setText(name)
+        press(dialog(), "Save")
+        for (app in apps) grid(c).performItemClick(null, labels(c).indexOf(app), 0)
+        settle()
+    }
+
+    private fun folderNames() = AppRepository(context).folders.map { it.name }
+
+    @Test
+    fun folderIsCreatedFilledAndKept() {
+        val c = start()
+        makeFolder(c, "Media", "Spotify", "Netflix")
+        press(root(c), "Done")
+        assertEquals(listOf("Spotify", "Netflix"), labels(c))
+        c.recreate()
+        settle()
+        assertEquals(listOf("Spotify", "Netflix"), labels(c))
+        @Suppress("DEPRECATION")
+        c.get().onBackPressed()
+        settle()
+        val again = start()
+        press(root(again), "Media")
+        assertEquals(listOf("Spotify", "Netflix"), labels(again))
+    }
+
+    @Test
+    fun tappingAChosenAppTakesItOut() {
+        val c = start()
+        makeFolder(c, "Media", "Spotify", "Netflix", "Spotify")
+        press(root(c), "Done")
+        assertEquals(listOf("Netflix"), labels(c))
+    }
+
+    @Test
+    fun folderMenuRenamesMovesColorsAndDeletes() {
+        val c = start()
+        makeFolder(c, "One", "Maps")
+        makeFolder(c, "Two", "Slack")
+        hold(root(c), "Two")
+        press(dialog(), "Move up")
+        assertEquals(listOf("Two", "One"), folderNames())
+        hold(root(c), "One")
+        press(dialog(), "Rename")
+        find(dialog(), EditText::class.java)!!.setText("Travel")
+        press(dialog(), "Save")
+        assertEquals(listOf("Two", "Travel"), folderNames())
+        val color = AppRepository(context).folders[1].color
+        hold(root(c), "Travel")
+        press(dialog(), "Change color")
+        assertTrue(AppRepository(context).folders[1].color != color)
+        hold(root(c), "Two")
+        press(dialog(), "Delete folder")
+        press(dialog(), "Delete, keep the apps")
+        assertEquals(listOf("Travel"), folderNames())
+        assertEquals("Maps", AppRepository(context).loadApps().first { it.key in AppRepository(context).folders[0].apps }.label)
+    }
+
+    @Test
+    fun appMenuAddsAndRemovesFromFolder() {
+        pinSome()
+        val c = start()
+        makeFolder(c, "Work", "Slack")
+        press(root(c), "Home")
+        grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 0, 0)
+        settle()
+        press(dialog(), "Add to folder")
+        press(dialog(), "Work")
+        press(root(c), "Work")
+        assertEquals(listOf("Slack", "Phone"), labels(c))
+        grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
+        settle()
+        press(dialog(), "Move earlier")
+        assertEquals(listOf("Phone", "Slack"), labels(c))
+        grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
+        settle()
+        press(dialog(), "Remove from folder")
+        assertEquals(listOf("Phone"), labels(c))
+        assertEquals(11, AppRepository(context).pinned.size)
+    }
+
+    @Test
+    fun blankFolderNameMakesNoFolder() {
+        val c = start()
+        makeFolder(c, "   ")
+        assertEquals(emptyList<String>(), folderNames())
+    }
+
     @Test
     fun stardateCountsAThousandAYear() {
         assertEquals("41000.0", stardate(LocalDateTime.of(1987, 1, 1, 0, 0)))
@@ -291,6 +387,19 @@ class LauncherTest {
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
         settle()
         shot(ShadowDialog.getLatestDialog().window!!.decorView, "$prefix-menu")
+        press(dialog(), "Close")
+        makeFolder(c, "Media", "Spotify", "Netflix", "YouTube", "YouTube Music")
+        shot(root(c), "$prefix-choose")
+        makeFolder(c, "Work", "Slack", "Zoom")
+        makeFolder(c, "Entertainment")
+        hold(root(c), "Media")
+        shot(dialog(), "$prefix-folder-menu")
+        press(dialog(), "Close")
+        press(root(c), "Media")
+        shot(root(c), "$prefix-folder")
+        press(root(c), "+ Folder")
+        shot(dialog(), "$prefix-new-folder")
+        press(dialog(), "Close")
         AppRepository(context).paletteIndex = 1
         val other = start()
         fakeIcons(other)
