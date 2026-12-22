@@ -11,8 +11,8 @@
     <string name="empty_home">Press and hold any app under Apps to pin it here.</string>
     <string name="empty_search">No matching apps</string>
     <string name="stardate">Stardate %s</string>
-    <string name="power">Power %d%%</string>
-    <string name="power_charging">Power %d%% charging</string>
+    <string name="power">Battery %d%%</string>
+    <string name="power_charging">Battery %d%%, charging</string>
     <string name="set_default">Make this my home screen</string>
     <string name="pin">Pin to home</string>
     <string name="unpin">Remove from home</string>
@@ -23,6 +23,7 @@
     <string name="app_info">App info</string>
     <string name="uninstall">Uninstall</string>
     <string name="close">Close</string>
+    <string name="colors">Colors</string>
     <string name="color_scheme">Colors: %s</string>
     <string name="show_hidden">Show hidden apps</string>
     <string name="stop_showing_hidden">Stop showing hidden apps</string>

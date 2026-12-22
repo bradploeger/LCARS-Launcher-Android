@@ -69,7 +69,6 @@ class LauncherActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var topElbow: ElbowView
     private lateinit var bottomElbow: ElbowView
-    private lateinit var idBlock: BlockView
     private lateinit var addFolder: BlockView
     private lateinit var folderList: LinearLayout
     private lateinit var done: BlockView
@@ -81,7 +80,6 @@ class LauncherActivity : Activity() {
     private lateinit var clock: TextView
     private lateinit var date: TextView
     private lateinit var stardate: TextView
-    private lateinit var power: TextView
     private lateinit var title: TextView
     private lateinit var search: SearchBox
     private lateinit var keyboard: KeyboardView
@@ -172,21 +170,27 @@ class LauncherActivity : Activity() {
 
         // Upper section: clock and status.
         topElbow = ElbowView(this, top = false, columnWidth = column.toFloat(), barHeight = bar)
-        idBlock = BlockView(this).apply { label = "LCARS" }
-        val status = LinearLayout(this).apply {
+        topElbow.label = "LCARS"
+        date = text(17f)
+        stardate = text(17f)
+        // Not scaled with the system font size, so that the dates still fit beside it.
+        clock = text(1f).apply { setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, dp(44f)) }
+        val dates = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
+            addView(date)
+            addView(stardate)
         }
-        clock = text(54f).also { status.addView(it) }
-        date = text(17f).also { status.addView(it) }
-        stardate = text(17f).also { status.addView(it) }
-        power = text(17f).also { status.addView(it) }
+        val status = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(dates, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(clock)
+        }
         upper = FrameLayout(this).apply {
-            addView(topElbow, FrameLayout.LayoutParams(MATCH_PARENT, dp(84), Gravity.BOTTOM))
-            addView(idBlock, FrameLayout.LayoutParams(column, MATCH_PARENT).apply { bottomMargin = dp(84) + gap })
+            addView(topElbow, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 marginStart = column + dp(16)
                 marginEnd = dp(12)
+                topMargin = dp(2)
                 bottomMargin = bar.toInt() + dp(8)
             })
         }
@@ -355,12 +359,11 @@ class LauncherActivity : Activity() {
         topElbow.palette = palette
         bottomElbow.palette = palette
         keyboard.palette = palette
-        idBlock.color = palette.highlight
         done.color = palette.highlight
         defaultPrompt.color = palette.highlight
         rail.color = palette.text
         for (t in listOf(clock, title)) t.setTextColor(palette.text)
-        for (t in listOf(date, stardate, power, empty)) t.setTextColor(palette.secondary)
+        for (t in listOf(date, stardate, empty)) t.setTextColor(palette.secondary)
         search.setTextColor(palette.text)
         search.setHintTextColor(palette.secondary)
         colorNav()
@@ -687,18 +690,26 @@ class LauncherActivity : Activity() {
         openPanel(
             getString(R.string.nav_setup),
             listOf(
-                getString(R.string.color_scheme, palette.name) to {
-                    repo.paletteIndex = (repo.paletteIndex + 1) % Palette.ALL.size
-                    palette = Palette.ALL[repo.paletteIndex]
-                    applyPalette()
-                    openSetup()
-                },
+                getString(R.string.color_scheme, palette.name) to { openColors() },
                 hiddenLabel to { showHidden = !showHidden; show(Screen.APPS) },
                 home to { openHomeSettings() },
                 getString(R.string.android_settings) to { startActivity(Intent(Settings.ACTION_SETTINGS)) },
             ),
         )
     }
+
+    /** Each scheme is a button in its own main color. */
+    private fun openColors() = openPanel(
+        getString(R.string.colors),
+        Palette.ALL.mapIndexed { i, scheme ->
+            scheme.name to {
+                repo.paletteIndex = i
+                palette = scheme
+                applyPalette()
+            }
+        },
+        colors = Palette.ALL.map { it.primary },
+    )
 
     private fun askName(heading: String, current: String, onName: (String) -> Unit) {
         val input = EditText(this).apply {
@@ -727,7 +738,12 @@ class LauncherActivity : Activity() {
         input.requestFocus()
     }
 
-    private fun openPanel(heading: String, items: List<Pair<String, () -> Unit>>, input: EditText? = null) {
+    private fun openPanel(
+        heading: String,
+        items: List<Pair<String, () -> Unit>>,
+        input: EditText? = null,
+        colors: List<Int> = palette.buttons.toList(),
+    ) {
         panel?.dismiss()
         val dialog = Dialog(this, R.style.Theme_Lcars_Panel)
         val box = LinearLayout(this).apply {
@@ -754,7 +770,7 @@ class LauncherActivity : Activity() {
                 asButton(label) { dialog.dismiss(); action() }
             }, LinearLayout.LayoutParams(MATCH_PARENT, box.dp(50)).apply { topMargin = box.dp(8) })
         }
-        items.forEachIndexed { i, (label, action) -> add(label, palette.buttons[i % palette.buttons.size], action) }
+        items.forEachIndexed { i, (label, action) -> add(label, colors[i % colors.size], action) }
         add(getString(R.string.close), palette.highlight) {}
         dialog.setContentView(ScrollView(this).apply { addView(box) })
         dialog.window?.setLayout(minOf(root.dp(360), (resources.displayMetrics.widthPixels * 0.9f).toInt()), WRAP_CONTENT)
@@ -796,7 +812,10 @@ class LauncherActivity : Activity() {
             val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
             if (level < 0 || scale <= 0) return
             val charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-            power.text = getString(if (charging) R.string.power_charging else R.string.power, level * 100 / scale)
+            val percent = level * 100 / scale
+            topElbow.battery = Battery(percent, charging)
+            topElbow.contentDescription =
+                getString(if (charging) R.string.power_charging else R.string.power, percent)
         }
     }
 
