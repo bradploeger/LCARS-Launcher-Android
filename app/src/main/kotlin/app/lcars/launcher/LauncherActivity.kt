@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -196,6 +197,17 @@ class LauncherActivity : Activity() {
         }
         upper = FrameLayout(this).apply {
             addView(topElbow, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            // Its own view, so that a screen reader finds it apart from the battery level.
+            addView(object : View(context) {
+                // A plain view would take all the height on offer and stretch the whole block.
+                override fun onMeasure(widthSpec: Int, heightSpec: Int) =
+                    setMeasuredDimension(MeasureSpec.getSize(widthSpec), resolveSize(0, heightSpec))
+
+                override fun drawableStateChanged() {
+                    super.drawableStateChanged()
+                    topElbow.lit = isPressed || isFocused
+                }
+            }.apply { asButton(getString(R.string.about)) { openAbout() } }, FrameLayout.LayoutParams(column, MATCH_PARENT))
             addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 marginStart = column + dp(16)
                 marginEnd = dp(12)
@@ -808,8 +820,38 @@ class LauncherActivity : Activity() {
                 hiddenLabel to { showHidden = !showHidden; show(Screen.APPS) },
                 home to { openHomeSettings() },
                 getString(R.string.android_settings) to { startActivity(Intent(Settings.ACTION_SETTINGS)) },
+                getString(R.string.about) to { openAbout() },
             ),
         )
+    }
+
+    private fun openAbout() {
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        openPanel(
+            getString(R.string.about_version, version),
+            listOf(
+                getString(R.string.read_manifesto) to { openLink(R.string.manifesto_url) },
+                getString(R.string.source_code) to { openLink(R.string.source_url) },
+                getString(R.string.font_license) to {
+                    val license = resources.openRawResource(R.raw.antonio_ofl).bufferedReader().use { it.readText() }
+                    openPanel(getString(R.string.font_license), emptyList(), notes = listOf(license))
+                },
+            ),
+            notes = listOf(
+                R.string.about_manifesto, R.string.about_author, R.string.about_trademarks, R.string.about_affiliation,
+                R.string.about_okuda, R.string.about_warranty, R.string.about_font,
+            ).map(::getString),
+        )
+    }
+
+    private fun openLink(url: Int) {
+        val link = getString(url)
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        } catch (e: RuntimeException) {
+            // No browser, or one that is turned off.
+            Toast.makeText(this, getString(R.string.launch_failed, link), Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Each scheme is a button in its own main color. */
@@ -857,6 +899,7 @@ class LauncherActivity : Activity() {
         items: List<Pair<String, () -> Unit>>,
         input: EditText? = null,
         colors: List<Int> = palette.buttons.toList(),
+        notes: List<String> = emptyList(),
     ) {
         panel?.dismiss()
         val dialog = Dialog(this, R.style.Theme_Lcars_Panel)
@@ -870,6 +913,15 @@ class LauncherActivity : Activity() {
             setTextColor(palette.text)
             gravity = Gravity.END
             setPadding(0, 0, dp(4), dp(12))
+        })
+        for (note in notes) box.addView(text(16f).apply {
+            text = note
+            isAllCaps = false
+            maxLines = Int.MAX_VALUE
+            ellipsize = null
+            setLineSpacing(0f, 1.15f)
+            setTextColor(palette.secondary)
+            setPadding(dp(4), 0, dp(4), dp(10))
         })
         if (input != null) {
             box.addView(input)

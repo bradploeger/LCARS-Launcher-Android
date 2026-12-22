@@ -30,5 +30,18 @@ with your computer's own debug key, and a phone that has the other version must 
 - `Palette.kt` color schemes; add one to `Palette.ALL` and it shows up under Setup
 - `Logic.kt` stardate and search
 
-The font is Antonio, under the SIL Open Font License (`ANTONIO-OFL.txt`).
-Star Trek and LCARS belong to CBS Studios. This is an unofficial fan project.
+The About screen (tap the LCARS corner, or Setup > About) has the version, links and the notices below.
+
+## Manifesto
+
+I build every project by the principles in my personal manifesto on privacy, freedom, transparency and authenticity. LCARS Launcher has no ads, trackers or internet permission, and its About screen links to the manifesto. Read the full text at [bradploeger.com/manifesto](https://bradploeger.com/manifesto/).
+
+## Legal
+
+STAR TREK ® and related marks are trademarks of CBS Studios Inc. All rights reserved.
+
+LCARS Launcher is in no way affiliated with CBS Studios Inc.
+
+LCARS was designed by graphic artist Michael Okuda.
+
+The font is Antonio, under the SIL Open Font License (`app/src/main/res/raw/antonio_ofl.txt`).

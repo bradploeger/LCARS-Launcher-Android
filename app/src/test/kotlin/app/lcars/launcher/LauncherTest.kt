@@ -671,6 +671,30 @@ class LauncherTest {
     }
 
     @Test
+    fun tappingTheCornerOpensAbout() {
+        pinSome()
+        val c = start()
+        // A real touch on the word LCARS, to show that nothing covers it.
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            MotionEvent.obtain(now, now, action, 90f, 50f, 0).also { root(c).dispatchTouchEvent(it); it.recycle() }
+        }
+        settle()
+        for (words in listOf("0.7", "manifesto", "CBS Studios", "Okuda", "warranty")) {
+            assertTrue(words, find(dialog(), TextView::class.java) { words in it.text } != null)
+        }
+        shot(dialog(), "phone-about")
+        press(dialog(), "Font license")
+        assertTrue(find(dialog(), TextView::class.java) { "PERMISSION & CONDITIONS" in it.text } != null)
+        press(dialog(), "Close")
+        press(root(c), "Setup")
+        press(dialog(), "About")
+        press(dialog(), "Read the manifesto")
+        val opened = shadowOf(c.get()).nextStartedActivity
+        assertEquals("https://bradploeger.com/manifesto/", opened.dataString)
+    }
+
+    @Test
     fun stardateCountsAThousandAYear() {
         assertEquals("41000.0", stardate(LocalDateTime.of(1987, 1, 1, 0, 0)))
         assertEquals("80500.0", stardate(LocalDateTime.of(2026, 7, 2, 12, 0)))
