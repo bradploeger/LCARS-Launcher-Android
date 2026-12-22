@@ -35,7 +35,7 @@ class Palette(
             ),
             // Blue-grays with red and cyan accents, as in Picard.
             Palette(
-                "Constitution-II Class", c(0x9FA5BD), c(0x7A82A0), c(0xE7432A), c(0xC3C9DD),
+                "Constitution-III Class", c(0x9FA5BD), c(0x7A82A0), c(0xE7432A), c(0xC3C9DD),
                 intArrayOf(c(0x9FA5BD), c(0x37A6D1), c(0x7A82A0), c(0x6EC6E0), c(0xE7432A), c(0xD5DAE8)),
             ),
             // The deeper blue of the Defiant's displays, with grays and warm accents.
