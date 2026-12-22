@@ -38,7 +38,7 @@ import android.widget.GridView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -536,8 +536,8 @@ class LauncherActivity : Activity() {
         val now = Calendar.getInstance()
         val locale = Locale.getDefault()
         clock.text = DateFormat.getTimeFormat(this).format(now.time)
-        date.text = DateFormat.format(DateFormat.getBestDateTimePattern(locale, "EEEMMMd"), now)
-        stardate.text = getString(R.string.stardate, stardate(LocalDate.now()))
+        date.text = DateFormat.format(DateFormat.getBestDateTimePattern(locale, "EEEMMMdyyyy"), now)
+        stardate.text = getString(R.string.stardate, stardate(LocalDateTime.now()))
     }
 
     private val clockReceiver = object : BroadcastReceiver() {

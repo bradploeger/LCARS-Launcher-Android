@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.EditText
 import android.widget.GridView
+import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,7 +38,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
-import java.time.LocalDate
+import java.time.LocalDateTime
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -262,7 +263,18 @@ class LauncherTest {
     }
 
     @Test
-    fun stardateIsYearAndDay() = assertEquals("2026.005", stardate(LocalDate.of(2026, 1, 5)))
+    fun stardateCountsAThousandAYear() {
+        assertEquals("41000.0", stardate(LocalDateTime.of(1987, 1, 1, 0, 0)))
+        assertEquals("80500.0", stardate(LocalDateTime.of(2026, 7, 2, 12, 0)))
+        assertEquals("80999.9", stardate(LocalDateTime.of(2026, 12, 31, 23, 59)))
+        assertEquals("82999.9", stardate(LocalDateTime.of(2028, 12, 31, 23, 59)))
+    }
+
+    @Test
+    fun dateLineShowsTheYear() {
+        val year = LocalDateTime.now().year.toString()
+        assertTrue(find(root(start()), TextView::class.java) { year in it.text } != null)
+    }
 
     private fun screens(prefix: String) {
         pinSome()
