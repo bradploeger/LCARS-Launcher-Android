@@ -262,6 +262,133 @@ class LauncherTest {
         assertEquals(11, labels(c).size)
     }
 
+    private fun keys(c: ActivityController<LauncherActivity>) = find(root(c), KeyboardView::class.java)!!
+    private fun box(c: ActivityController<LauncherActivity>) = find(root(c), SearchBox::class.java)!!
+
+    private fun touch(view: View, action: Int, x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        MotionEvent.obtain(now, now, action, x, y, 0).also { view.onTouchEvent(it); it.recycle() }
+    }
+
+    /** The middle of a key, worked out from the rows rather than from the view's own positions. */
+    private fun middle(view: KeyboardView, match: (Key) -> Boolean): Pair<Float, Float> {
+        val r = view.rows.indexOfFirst { row -> row.any(match) }
+        val row = view.rows[r]
+        val i = row.indexOfFirst(match)
+        val x = row.take(i).sumOf { it.weight.toDouble() } + row[i].weight / 2
+        val rowHeight = (view.height - view.dp(16f)) / view.rows.size
+        return (view.width * x / row.sumOf { it.weight.toDouble() }).toFloat() to view.dp(16f) + (r + 0.5f) * rowHeight
+    }
+
+    private fun tapKey(view: KeyboardView, match: (Key) -> Boolean) {
+        val (x, y) = middle(view, match)
+        touch(view, MotionEvent.ACTION_DOWN, x, y)
+        touch(view, MotionEvent.ACTION_UP, x, y)
+        settle()
+    }
+
+    private fun type(c: ActivityController<LauncherActivity>, text: String) =
+        text.forEach { char -> tapKey(keys(c)) { it.text == char.toString() } }
+
+    private fun liveKeys(c: ActivityController<LauncherActivity>) =
+        keys(c).live.filter { it.action == KeyAction.TEXT }.map { it.text }.sorted().joinToString("")
+
+    @Test
+    fun keysThatLeadNowhereAreOff() {
+        val c = start()
+        press(root(c), "Search")
+        // First letters of every word in the installed names.
+        assertEquals("1ABCDEFGMNOPSUWYZ", liveKeys(c))
+        type(c, "CA")
+        assertEquals("LM", liveKeys(c))
+        type(c, "Q")
+        assertEquals("CA", box(c).text.toString())
+        type(c, "LE")
+        assertEquals("N", liveKeys(c))
+        tapKey(keys(c)) { it.action == KeyAction.CLEAR }
+        assertEquals("1ABCDEFGMNOPSUWYZ", liveKeys(c))
+        assertFalse(keys(c).live.any { it.action == KeyAction.OPEN || it.action == KeyAction.DELETE })
+        type(c, "YOUTUBE")
+        assertEquals(" ", liveKeys(c))
+        type(c, " ")
+        assertEquals("M", liveKeys(c))
+        box(c).setSelection(0)
+        assertEquals("", liveKeys(c))
+    }
+
+    @Test
+    fun everyKeyTypesItsOwnLetter() {
+        val c = start()
+        press(root(c), "Search")
+        // An app whose name is every key in order keeps them all on.
+        install("1234567890QWERTYUIOPASDFGHJKLZXCVBNM")
+        c.recreate()
+        settle()
+        val all = "1234567890QWERTYUIOPASDFGHJKLZXCVBNM"
+        type(c, all)
+        assertEquals(all, box(c).text.toString())
+    }
+
+    @Test
+    fun searchKeysFindCompleteAndErase() {
+        val c = start()
+        press(root(c), "Search")
+        assertEquals(View.VISIBLE, keys(c).visibility)
+        type(c, "CAL")
+        assertEquals(listOf("Calculator", "Calendar"), labels(c))
+        assertEquals("CULATOR", box(c).completion)
+        type(c, "E")
+        assertEquals("NDAR", box(c).completion)
+        tapKey(keys(c)) { it.action == KeyAction.DELETE }
+        assertEquals("CAL", box(c).text.toString())
+        tapKey(keys(c)) { it.action == KeyAction.CLEAR }
+        assertEquals("", box(c).text.toString())
+        type(c, "ELAN")
+        assertEquals(listOf("Élan"), labels(c))
+        tapKey(keys(c)) { it.action == KeyAction.CLEAR }
+        type(c, "YOUTUBE M")
+        assertEquals(listOf("YouTube Music"), labels(c))
+        press(root(c), "Home")
+        assertEquals(View.GONE, keys(c).visibility)
+    }
+
+    @Test
+    fun completionOnlyShowsForNamesThatStartWithTheQuery() {
+        val apps = AppRepository(context).loadApps()
+        fun complete(query: String) = completionOf(search(apps, query).firstOrNull(), query)
+        assertEquals("tify", complete("spo"))
+        assertEquals("", complete("music"))
+        assertEquals("", complete("zzz"))
+        assertEquals("", complete(""))
+    }
+
+    @Test
+    fun holdingDeleteErasesUntilReleased() {
+        val c = start()
+        press(root(c), "Search")
+        type(c, "CALCULATOR")
+        val (x, y) = middle(keys(c)) { it.action == KeyAction.DELETE }
+        touch(keys(c), MotionEvent.ACTION_DOWN, x, y)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(700))
+        touch(keys(c), MotionEvent.ACTION_UP, x, y)
+        val left = box(c).text.length
+        assertTrue("$left left", left in 1..6)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
+        assertEquals(left, box(c).text.length)
+    }
+
+    @Test
+    fun globeKeyBringsUpTheAndroidKeyboardForOneSearch() {
+        val c = start()
+        press(root(c), "Search")
+        tapKey(keys(c)) { it.action == KeyAction.ANDROID_KEYBOARD }
+        assertEquals(View.GONE, keys(c).visibility)
+        assertTrue(box(c).showSoftInputOnFocus)
+        press(root(c), "Search")
+        assertEquals(View.VISIBLE, keys(c).visibility)
+        assertFalse(box(c).showSoftInputOnFocus)
+    }
+
     private fun dialog() = ShadowDialog.getLatestDialog().window!!.decorView
 
     private fun hold(root: View, label: String) {
@@ -380,9 +507,11 @@ class LauncherTest {
         press(root(c), "Apps")
         shot(root(c), "$prefix-apps")
         press(root(c), "Search")
-        find(root(c), EditText::class.java)!!.setText("ca")
-        settle()
+        type(c, "CA")
+        val (x, y) = middle(keys(c)) { it.text == "L" }
+        touch(keys(c), MotionEvent.ACTION_DOWN, x, y)
         shot(root(c), "$prefix-search")
+        touch(keys(c), MotionEvent.ACTION_CANCEL, x, y)
         press(root(c), "Home")
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
         settle()

@@ -17,21 +17,14 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.LruCache
 import java.text.Collator
-import java.text.Normalizer
 
 class AppEntry(val key: String, val label: String, val info: LauncherActivityInfo) {
     val component: ComponentName get() = info.componentName
     val user: UserHandle get() = info.user
     val isSystem: Boolean get() = info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0
 
-    /** Accents removed, so "É" files under "E" and "cafe" finds "Café". */
-    val searchText: String = Normalizer.normalize(label, Normalizer.Form.NFD)
-        .replace(COMBINING_MARKS, "").uppercase()
+    val searchText: String = plain(label)
     val section: Char = searchText.firstOrNull()?.takeIf { it.isLetter() } ?: '#'
-
-    private companion object {
-        val COMBINING_MARKS = Regex("\\p{Mn}+")
-    }
 }
 
 /** Reads installed apps, and stores which are pinned or hidden. */

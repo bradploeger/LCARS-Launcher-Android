@@ -25,6 +25,7 @@ with your computer's own debug key, and a phone that has the other version must 
 - `Views.kt` the LCARS shapes: elbow, block, app button, A to Z strip
 - `AppRepository.kt` installed apps, icons, pinned and hidden apps
 - `Folder.kt` folders in the side column
+- `KeyboardView.kt` the keyboard for app search; `SearchBox.kt` the field that completes app names
 - `Palette.kt` color schemes; add one to `Palette.ALL` and it shows up under Setup
 - `Logic.kt` stardate and search
 

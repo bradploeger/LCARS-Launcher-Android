@@ -48,5 +48,9 @@
     <string name="remove_from_folder">Remove from folder</string>
     <string name="in_folder">%s, in folder</string>
     <string name="not_in_folder">%s, not in folder</string>
+    <string name="keyboard">Keyboard</string>
+    <string name="key_clear">CLEAR</string>
+    <string name="key_delete">DEL</string>
+    <string name="key_open">OPEN</string>
     <string name="index_rail">Jump to letter</string>
 </resources>

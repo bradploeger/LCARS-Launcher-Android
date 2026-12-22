@@ -23,6 +23,7 @@ import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -82,7 +83,9 @@ class LauncherActivity : Activity() {
     private lateinit var stardate: TextView
     private lateinit var power: TextView
     private lateinit var title: TextView
-    private lateinit var search: EditText
+    private lateinit var search: SearchBox
+    private lateinit var keyboard: KeyboardView
+    private lateinit var upper: View
     private lateinit var empty: TextView
     private lateinit var grid: GridView
     private lateinit var rail: IndexRail
@@ -178,7 +181,7 @@ class LauncherActivity : Activity() {
         date = text(17f).also { status.addView(it) }
         stardate = text(17f).also { status.addView(it) }
         power = text(17f).also { status.addView(it) }
-        val upper = FrameLayout(this).apply {
+        upper = FrameLayout(this).apply {
             addView(topElbow, FrameLayout.LayoutParams(MATCH_PARENT, dp(84), Gravity.BOTTOM))
             addView(idBlock, FrameLayout.LayoutParams(column, MATCH_PARENT).apply { bottomMargin = dp(84) + gap })
             addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
@@ -186,8 +189,6 @@ class LauncherActivity : Activity() {
                 marginEnd = dp(12)
                 bottomMargin = bar.toInt() + dp(8)
             })
-            // A short screen, such as a phone on its side, needs the room for apps.
-            visibility = if (resources.configuration.screenHeightDp < 480) View.GONE else View.VISIBLE
         }
         frame.addView(upper, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = gap })
 
@@ -217,7 +218,9 @@ class LauncherActivity : Activity() {
         }
 
         title = text(26f).apply { gravity = Gravity.END }
-        search = EditText(this).apply {
+        search = SearchBox(this).apply {
+            showSoftInputOnFocus = false
+            onCursorMoved = ::updateKeys
             typeface = LcarsFont.get(context)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, sp(24f))
             setHint(R.string.search_hint)
@@ -227,7 +230,7 @@ class LauncherActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setOnEditorActionListener { _, _, _ ->
-                shown.firstOrNull()?.let { launch(it) }
+                openTopMatch()
                 true
             }
             addTextChangedListener(object : TextWatcher {
@@ -300,6 +303,9 @@ class LauncherActivity : Activity() {
             })
         }
         frame.addView(lower, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        keyboard = KeyboardView(this).apply { onKey = ::onKey }
+        frame.addView(keyboard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
         return frame
     }
 
@@ -348,6 +354,7 @@ class LauncherActivity : Activity() {
     private fun applyPalette() {
         topElbow.palette = palette
         bottomElbow.palette = palette
+        keyboard.palette = palette
         idBlock.color = palette.highlight
         done.color = palette.highlight
         defaultPrompt.color = palette.highlight
@@ -467,17 +474,19 @@ class LauncherActivity : Activity() {
         val needsFolder = requested == Screen.FOLDER || requested == Screen.CHOOSE
         val next = if (needsFolder && openFolder() == null) Screen.HOME else requested
         screen = next
-        val keyboard = service<InputMethodManager>()
         val searching = next == Screen.SEARCH
+        val short = resources.configuration.screenHeightDp < 480
+        // The clock makes room for the results while searching, and always on a phone on its side.
+        upper.visibility = if (searching || short) View.GONE else View.VISIBLE
+        for (button in listOf(navSetup, navApps)) button.visibility = if (searching && short) View.GONE else View.VISIBLE
+        keyboard.visibility = if (searching) View.VISIBLE else View.GONE
+        // Every search starts with the LCARS keys, even if the last one used Android's keyboard.
+        search.showSoftInputOnFocus = false
+        service<InputMethodManager>().hideSoftInputFromWindow(root.windowToken, 0)
         search.visibility = if (searching) View.VISIBLE else View.GONE
         title.visibility = if (searching) View.GONE else View.VISIBLE
         search.setText("")
-        if (searching) {
-            search.requestFocus()
-            search.post { keyboard.showSoftInput(search, 0) }
-        } else {
-            keyboard.hideSoftInputFromWindow(root.windowToken, 0)
-        }
+        if (searching) search.requestFocus()
         done.visibility = if (next == Screen.CHOOSE) View.VISIBLE else View.GONE
         colorNav()
         refresh()
@@ -497,9 +506,13 @@ class LauncherActivity : Activity() {
         }
     }
 
-    private fun refresh() {
+    private fun listedApps(): List<AppEntry> {
         val hidden = repo.hidden
-        val listed = if (showHidden) apps else apps.filter { it.key !in hidden }
+        return if (showHidden) apps else apps.filter { it.key !in hidden }
+    }
+
+    private fun refresh() {
+        val listed = listedApps()
         shown = when (screen) {
             Screen.HOME -> {
                 val byKey = apps.associateBy { it.key }
@@ -519,6 +532,8 @@ class LauncherActivity : Activity() {
             else -> getString(R.string.title_apps)
         }
         rail.visibility = if (screen == Screen.APPS || screen == Screen.CHOOSE) View.VISIBLE else View.GONE
+        search.completion = if (screen == Screen.SEARCH) completionOf(shown.firstOrNull(), search.text.toString()) else ""
+        updateKeys()
         rail.letters = shown.map { it.section }.distinct()
         empty.visibility = if (loaded && shown.isEmpty()) View.VISIBLE else View.GONE
         empty.setText(
@@ -529,6 +544,50 @@ class LauncherActivity : Activity() {
             },
         )
         adapter.notifyDataSetChanged()
+    }
+
+    // ---- Search keyboard ----
+
+    /** Turns off each key that leads nowhere: with the text so far, no app name continues that way. */
+    private fun updateKeys() {
+        if (screen != Screen.SEARCH) return
+        val listed = listedApps()
+        val typed = search.text.isNotEmpty()
+        keyboard.live = keyboard.rows.flatten().filterTo(mutableSetOf()) { key ->
+            when (key.action) {
+                KeyAction.TEXT -> leadsToApp(listed, search.textWith(key.text))
+                KeyAction.CLEAR, KeyAction.DELETE -> typed
+                KeyAction.OPEN -> search.text.isNotBlank() && shown.isNotEmpty()
+                KeyAction.ANDROID_KEYBOARD -> true
+            }
+        }
+    }
+
+    private fun onKey(key: Key) {
+        val text = search.text
+        when (key.action) {
+            KeyAction.TEXT -> {
+                val start = minOf(search.selectionStart, search.selectionEnd).coerceAtLeast(0)
+                val end = maxOf(search.selectionStart, search.selectionEnd).coerceAtLeast(0)
+                text.replace(start, end, key.text)
+            }
+            KeyAction.DELETE -> {
+                search.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                search.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+            }
+            KeyAction.CLEAR -> text.clear()
+            KeyAction.OPEN -> openTopMatch()
+            KeyAction.ANDROID_KEYBOARD -> {
+                keyboard.visibility = View.GONE
+                search.showSoftInputOnFocus = true
+                service<InputMethodManager>().showSoftInput(search, 0)
+            }
+        }
+    }
+
+    /** With nothing typed, the top of the list is only the first app in the alphabet, so do nothing. */
+    private fun openTopMatch() {
+        if (search.text.isNotBlank()) shown.firstOrNull()?.let { launch(it) }
     }
 
     // ---- Actions ----
