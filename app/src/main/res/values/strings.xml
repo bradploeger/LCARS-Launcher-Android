@@ -23,6 +23,7 @@
     <string name="app_info">App info</string>
     <string name="uninstall">Uninstall</string>
     <string name="close">Close</string>
+    <string name="back">Back</string>
     <string name="colors">Colors</string>
     <string name="color_scheme">Colors: %s</string>
     <string name="show_hidden">Show hidden apps</string>
@@ -64,5 +65,19 @@
     <string name="forget_usage">Erase what it learned</string>
     <string name="forget_usage_title">Erase it all?</string>
     <string name="forget_usage_confirm">Erase and start over</string>
+    <string name="about">About</string>
+    <string name="about_version">LCARS Launcher %s</string>
+    <string name="about_manifesto">I build every project by the principles in my personal manifesto on privacy, freedom, transparency and authenticity. This launcher has no ads, trackers or internet permission. What it learns about you is kept on your phone.</string>
+    <string name="about_author">Brad Ploeger</string>
+    <string name="about_trademarks">STAR TREK ® and related marks are trademarks of CBS Studios Inc. All rights reserved.</string>
+    <string name="about_affiliation">LCARS Launcher is an unofficial fan project, in no way affiliated with CBS Studios Inc.</string>
+    <string name="about_okuda">LCARS was designed by graphic artist Michael Okuda.</string>
+    <string name="about_warranty">This app is provided as is, without warranty of any kind. Use it at your own risk.</string>
+    <string name="about_font">The font is Antonio, under the SIL Open Font License.</string>
+    <string name="read_manifesto">Read the manifesto</string>
+    <string name="source_code">Source code</string>
+    <string name="font_license">Font license</string>
+    <string name="manifesto_url" translatable="false">https://bradploeger.com/manifesto/</string>
+    <string name="source_url" translatable="false">https://github.com/bradploeger/LCARS-Launcher-Android</string>
     <string name="index_rail">Jump to letter</string>
 </resources>

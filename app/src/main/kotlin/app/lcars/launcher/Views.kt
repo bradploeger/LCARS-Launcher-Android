@@ -61,6 +61,10 @@ class ElbowView(
     var label = ""
         set(value) { field = value; invalidate() }
 
+    /** Lights up the corner while it is pressed. */
+    var lit = false
+        set(value) { field = value; invalidate() }
+
     /** When set, the long part of the bar is a battery gauge, with the number in the box at its end. */
     var battery: Battery? = null
         set(value) { field = value; invalidate() }
@@ -103,7 +107,8 @@ class ElbowView(
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val gap = dp(5f)
-        paint.color = if (top) palette.secondary else palette.primary
+        val corner = if (top) palette.secondary else palette.primary
+        paint.color = if (lit) lighten(corner) else corner
         canvas.save()
         if (!top) canvas.scale(1f, -1f, 0f, height / 2f)
         canvas.drawPath(path, paint)

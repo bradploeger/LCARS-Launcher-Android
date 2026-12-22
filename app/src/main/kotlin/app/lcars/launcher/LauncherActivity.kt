@@ -1,7 +1,6 @@
 package app.lcars.launcher
 
 import android.app.Activity
-import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -30,7 +30,6 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
@@ -51,6 +50,27 @@ import kotlin.math.abs
 class LauncherActivity : Activity() {
     private enum class Screen { HOME, APPS, SEARCH, FOLDER, CHOOSE }
 
+    /** A button on a [Panel]. One that [stays] leaves its panel open, or opens another on top of it. */
+    private class Item(
+        val label: String,
+        val stays: Boolean = false,
+        val color: Int? = null,
+        val swatches: List<Int> = emptyList(),
+        val action: () -> Unit,
+    )
+
+    /**
+     * Controls shown in the main display in place of the apps. [items] is asked again after each
+     * press, so that labels follow what changed. [origin] is the control that opened it, if it has one.
+     */
+    private class Panel(
+        val heading: () -> String,
+        val notes: List<String> = emptyList(),
+        val input: EditText? = null,
+        val origin: View? = null,
+        val items: () -> List<Item>,
+    )
+
     private lateinit var repo: AppRepository
     private lateinit var launcherApps: LauncherApps
     private val main = Handler(Looper.getMainLooper())
@@ -64,7 +84,9 @@ class LauncherActivity : Activity() {
     private var showHidden = false
     private var folderId: String? = null
     private var palette = Palette.ALL[0]
-    private var panel: Dialog? = null
+    /** Open panels. The last is on display, and closing it returns to the one before. */
+    private val panels = mutableListOf<Panel>()
+    private var isHomeApp = true
     private var predicted: List<String> = emptyList()
 
     private lateinit var root: LinearLayout
@@ -88,6 +110,8 @@ class LauncherActivity : Activity() {
     private lateinit var empty: TextView
     private lateinit var grid: GridView
     private lateinit var rail: IndexRail
+    private lateinit var list: View
+    private lateinit var panelView: ScrollView
     private lateinit var predictions: LinearLayout
     private lateinit var predictedLine: BlockView
     private lateinit var predictedTitle: TextView
@@ -129,7 +153,8 @@ class LauncherActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        defaultPrompt.visibility = if (isDefaultHome()) View.GONE else View.VISIBLE
+        isHomeApp = isDefaultHome()
+        arrange()
     }
 
     override fun onStop() {
@@ -140,7 +165,6 @@ class LauncherActivity : Activity() {
 
     override fun onDestroy() {
         launcherApps.unregisterCallback(packageCallback)
-        panel?.dismiss()
         worker.shutdown()
         iconWorker.shutdown()
         super.onDestroy()
@@ -155,15 +179,14 @@ class LauncherActivity : Activity() {
     /** The Home button or gesture, pressed while the launcher is already open. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        panel?.dismiss()
         show(Screen.HOME)
         grid.smoothScrollToPosition(0)
     }
 
-    /** Back goes from choosing apps to the folder, then home. It does nothing on the home screen. */
+    /** Back closes the open panel, or goes from choosing apps to the folder, then home. It does nothing on the home screen. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (screen == Screen.CHOOSE) show(Screen.FOLDER) else if (screen != Screen.HOME) show(Screen.HOME)
+        if (panels.isNotEmpty()) closePanel() else if (screen == Screen.CHOOSE) show(Screen.FOLDER) else if (screen != Screen.HOME) show(Screen.HOME)
     }
 
     // ---- Layout ----
@@ -196,6 +219,17 @@ class LauncherActivity : Activity() {
         }
         upper = FrameLayout(this).apply {
             addView(topElbow, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            // Its own view, so that a screen reader finds it apart from the battery level.
+            addView(object : View(context) {
+                // A plain view would take all the height on offer and stretch the whole block.
+                override fun onMeasure(widthSpec: Int, heightSpec: Int) =
+                    setMeasuredDimension(MeasureSpec.getSize(widthSpec), resolveSize(0, heightSpec))
+
+                override fun drawableStateChanged() {
+                    super.drawableStateChanged()
+                    topElbow.lit = isPressed || isFocused
+                }
+            }.apply { asButton(getString(R.string.about)) { openMainPanel(aboutPanel(topElbow)) } }, FrameLayout.LayoutParams(column, MATCH_PARENT))
             addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 marginStart = column + dp(16)
                 marginEnd = dp(12)
@@ -289,7 +323,7 @@ class LauncherActivity : Activity() {
                 if (i >= 0) grid.setSelection(i)
             }
         }
-        val list = LinearLayout(this).apply {
+        list = LinearLayout(this).apply {
             addView(FrameLayout(context).apply {
                 addView(grid, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 addView(empty, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -306,6 +340,8 @@ class LauncherActivity : Activity() {
             addView(done, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
             addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(buildPredictions(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            panelView = ScrollView(context).apply { isVerticalScrollBarEnabled = false }
+            addView(panelView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
         val lower = FrameLayout(this).apply {
             addView(bottomElbow, FrameLayout.LayoutParams(MATCH_PARENT, dp(68), Gravity.TOP))
@@ -416,15 +452,19 @@ class LauncherActivity : Activity() {
         search.setHintTextColor(palette.secondary)
         colorNav()
         showPredictions()
+        showPanel()
         adapter.notifyDataSetChanged()
     }
 
     private fun colorNav() {
         fun shade(active: Boolean, normal: Int) = if (active) Color.WHITE else normal
-        navSearch.color = shade(screen == Screen.SEARCH, palette.secondary)
-        navSetup.color = palette.buttons[4]
-        navApps.color = shade(screen == Screen.APPS, palette.buttons[3])
-        navHome.color = shade(screen == Screen.HOME, palette.primary)
+        // A panel with a control of its own, such as Setup, takes the highlight from the screen under it.
+        val origin = panels.firstOrNull()?.origin
+        val current = if (origin == null) screen else null
+        navSearch.color = shade(current == Screen.SEARCH, palette.secondary)
+        navSetup.color = shade(origin === navSetup, palette.buttons[4])
+        navApps.color = shade(current == Screen.APPS, palette.buttons[3])
+        navHome.color = shade(current == Screen.HOME, palette.primary)
         addFolder.color = palette.primary
         showFolderButtons()
     }
@@ -436,7 +476,7 @@ class LauncherActivity : Activity() {
     private fun showFolderButtons() {
         folderList.removeAllViews()
         folderList.addView(addFolder, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        val inFolder = screen == Screen.FOLDER || screen == Screen.CHOOSE
+        val inFolder = (screen == Screen.FOLDER || screen == Screen.CHOOSE) && panels.firstOrNull()?.origin == null
         for (folder in repo.folders) {
             val block = BlockView(this).apply {
                 label = folder.name
@@ -474,44 +514,52 @@ class LauncherActivity : Activity() {
     }
 
     private fun openFolderMenu(folder: Folder) {
+        openPanel(Panel({ repo.folders.firstOrNull { it.id == folder.id }?.name.orEmpty() }) { folderItems(folder.id) })
+    }
+
+    private fun folderItems(id: String): List<Item> {
         val folders = repo.folders
-        val index = folders.indexOfFirst { it.id == folder.id }
-        if (index < 0) return
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        items += getString(R.string.choose_apps) to { folderId = folder.id; show(Screen.CHOOSE) }
-        items += getString(R.string.rename) to {
+        val index = folders.indexOfFirst { it.id == id }
+        val folder = folders.getOrNull(index) ?: return emptyList()
+        val items = mutableListOf<Item>()
+        items += Item(getString(R.string.choose_apps)) { folderId = id; show(Screen.CHOOSE) }
+        items += Item(getString(R.string.rename), stays = true) {
             askName(getString(R.string.rename), folder.name) { name ->
-                repo.updateFolder(folder.id) { it.copy(name = name) }
+                repo.updateFolder(id) { it.copy(name = name) }
                 foldersChanged()
             }
         }
-        items += getString(R.string.change_color) to {
-            repo.updateFolder(folder.id) { it.copy(color = (it.color + 1) % palette.buttons.size) }
+        items += Item(getString(R.string.change_color), stays = true, color = folderColor(folder)) {
+            repo.updateFolder(id) { it.copy(color = (it.color + 1) % palette.buttons.size) }
             foldersChanged()
-            repo.folders.firstOrNull { it.id == folder.id }?.let { openFolderMenu(it) }
         }
-        if (index > 0) items += getString(R.string.move_up) to { repo.folders = moved(folders, folders[index], -1); foldersChanged() }
-        if (index < folders.lastIndex) {
-            items += getString(R.string.move_down) to { repo.folders = moved(folders, folders[index], 1); foldersChanged() }
+        fun move(step: Int) {
+            repo.folders = moved(folders, folder, step)
+            foldersChanged()
         }
-        items += getString(R.string.delete_folder) to {
-            openPanel(
-                getString(R.string.delete_folder_title, folder.name),
-                listOf(getString(R.string.delete_folder_confirm) to {
-                    repo.folders = repo.folders.filter { it.id != folder.id }
-                    if (folderId == folder.id && (screen == Screen.FOLDER || screen == Screen.CHOOSE)) show(Screen.HOME)
+        if (index > 0) items += Item(getString(R.string.move_up), stays = true) { move(-1) }
+        if (index < folders.lastIndex) items += Item(getString(R.string.move_down), stays = true) { move(1) }
+        items += Item(getString(R.string.delete_folder), stays = true) {
+            openPanel(Panel({ getString(R.string.delete_folder_title, folder.name) }) {
+                listOf(Item(getString(R.string.delete_folder_confirm)) {
+                    repo.folders = repo.folders.filter { it.id != id }
+                    if (folderId == id && (screen == Screen.FOLDER || screen == Screen.CHOOSE)) show(Screen.HOME)
                     else foldersChanged()
-                }),
-            )
+                })
+            })
         }
-        openPanel(folder.name, items)
+        return items
     }
 
     private fun openAddToFolder(app: AppEntry) {
-        val items = repo.folders.filter { app.key !in it.apps }.map { folder ->
-            folder.name to { repo.updateFolder(folder.id) { it.copy(apps = it.apps + app.key) }; refresh() }
-        }
-        openPanel(app.label, items + (getString(R.string.new_folder) to { createFolder(app) }))
+        openPanel(Panel({ app.label }) {
+            repo.folders.filter { app.key !in it.apps }.map { folder ->
+                Item(folder.name, color = folderColor(folder)) {
+                    repo.updateFolder(folder.id) { it.copy(apps = it.apps + app.key) }
+                    refresh()
+                }
+            } + Item(getString(R.string.new_folder), stays = true) { createFolder(app) }
+        })
     }
 
     private fun foldersChanged() {
@@ -526,24 +574,49 @@ class LauncherActivity : Activity() {
         val needsFolder = requested == Screen.FOLDER || requested == Screen.CHOOSE
         val next = if (needsFolder && openFolder() == null) Screen.HOME else requested
         screen = next
-        val searching = next == Screen.SEARCH
-        val short = resources.configuration.screenHeightDp < 480
-        // The clock makes room for the results while searching, and always on a phone on its side.
-        upper.visibility = if (searching || short) View.GONE else View.VISIBLE
-        for (button in listOf(navSetup, navApps)) button.visibility = if (searching && short) View.GONE else View.VISIBLE
-        keyboard.visibility = if (searching) View.VISIBLE else View.GONE
+        panels.clear()
+        showPanel()
         // Every search starts with the LCARS keys, even if the last one used Android's keyboard.
         search.showSoftInputOnFocus = false
-        service<InputMethodManager>().hideSoftInputFromWindow(root.windowToken, 0)
-        search.visibility = if (searching) View.VISIBLE else View.GONE
-        title.visibility = if (searching) View.GONE else View.VISIBLE
+        hideAndroidKeyboard()
         search.setText("")
-        if (searching) search.requestFocus()
-        done.visibility = if (next == Screen.CHOOSE) View.VISIBLE else View.GONE
-        colorNav()
         if (next == Screen.HOME) updatePredictions()
+        colorNav()
         refresh()
+        if (next == Screen.SEARCH) search.requestFocus()
         grid.setSelection(0)
+    }
+
+    private fun hideAndroidKeyboard() {
+        service<InputMethodManager>().hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    /** Shows the parts that belong to the current screen, or to the panel in front of it. */
+    private fun arrange() {
+        fun View.showIf(visible: Boolean) { visibility = if (visible) View.VISIBLE else View.GONE }
+        val panel = panels.lastOrNull()
+        val current = if (panel == null) screen else null
+        val searching = current == Screen.SEARCH
+        val short = resources.configuration.screenHeightDp < 480
+        // The clock makes room for the results while searching, and always on a phone on its side.
+        upper.showIf(!searching && !short)
+        for (button in listOf(navSetup, navApps)) button.showIf(!searching || !short)
+        keyboard.showIf(searching && !search.showSoftInputOnFocus)
+        search.showIf(searching)
+        title.showIf(!searching)
+        title.text = panel?.heading?.invoke() ?: when (screen) {
+            Screen.HOME -> getString(R.string.title_home)
+            Screen.FOLDER -> openFolder()?.name
+            Screen.CHOOSE -> getString(R.string.title_choose, openFolder()?.name)
+            else -> getString(R.string.title_apps)
+        }
+        done.showIf(current == Screen.CHOOSE)
+        defaultPrompt.showIf(panel == null && !isHomeApp)
+        list.showIf(panel == null)
+        panelView.showIf(panel != null)
+        rail.showIf(current == Screen.APPS || current == Screen.CHOOSE)
+        empty.showIf(loaded && shown.isEmpty())
+        predictions.showIf(current == Screen.HOME && loaded && repo.predicting)
     }
 
     private fun reload() {
@@ -579,17 +652,9 @@ class LauncherActivity : Activity() {
             }
             Screen.SEARCH -> search(listed, search.text.toString())
         }
-        title.text = when (screen) {
-            Screen.HOME -> getString(R.string.title_home)
-            Screen.FOLDER -> openFolder()?.name
-            Screen.CHOOSE -> getString(R.string.title_choose, openFolder()?.name)
-            else -> getString(R.string.title_apps)
-        }
-        rail.visibility = if (screen == Screen.APPS || screen == Screen.CHOOSE) View.VISIBLE else View.GONE
         search.completion = if (screen == Screen.SEARCH) completionOf(shown.firstOrNull(), search.text.toString()) else ""
         updateKeys()
         rail.letters = shown.map { it.section }.distinct()
-        empty.visibility = if (loaded && shown.isEmpty()) View.VISIBLE else View.GONE
         empty.setText(
             when (screen) {
                 Screen.HOME -> R.string.empty_home
@@ -598,6 +663,7 @@ class LauncherActivity : Activity() {
             },
         )
         showPredictions()
+        arrange()
         adapter.notifyDataSetChanged()
     }
 
@@ -614,7 +680,6 @@ class LauncherActivity : Activity() {
     }
 
     private fun showPredictions() {
-        predictions.visibility = if (screen == Screen.HOME && loaded && repo.predicting) View.VISIBLE else View.GONE
         val byKey = apps.associateBy { it.key }
         val entries = predicted.mapNotNull { byKey[it] }
         learning.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
@@ -628,27 +693,23 @@ class LauncherActivity : Activity() {
         }
     }
 
-    private fun openPredictionSetup() {
+    private fun openPredictionSetup() = openPanel(Panel({ getString(R.string.predictions) }) {
         val on = repo.predicting
-        openPanel(
-            getString(R.string.predictions),
-            listOf(
-                getString(if (on) R.string.predictions_off else R.string.predictions_on) to {
-                    repo.predicting = !on
-                    updatePredictions()
-                },
-                getString(R.string.forget_usage) to {
-                    openPanel(
-                        getString(R.string.forget_usage_title),
-                        listOf(getString(R.string.forget_usage_confirm) to {
-                            repo.usage.forgetAll()
-                            updatePredictions()
-                        }),
-                    )
-                },
-            ),
+        listOf(
+            Item(getString(if (on) R.string.predictions_off else R.string.predictions_on), stays = true) {
+                repo.predicting = !on
+                updatePredictions()
+            },
+            Item(getString(R.string.forget_usage), stays = true) {
+                openPanel(Panel({ getString(R.string.forget_usage_title) }) {
+                    listOf(Item(getString(R.string.forget_usage_confirm)) {
+                        repo.usage.forgetAll()
+                        updatePredictions()
+                    })
+                })
+            },
         )
-    }
+    })
 
     // ---- Search keyboard ----
 
@@ -682,8 +743,8 @@ class LauncherActivity : Activity() {
             KeyAction.CLEAR -> text.clear()
             KeyAction.OPEN -> openTopMatch()
             KeyAction.ANDROID_KEYBOARD -> {
-                keyboard.visibility = View.GONE
                 search.showSoftInputOnFocus = true
+                arrange()
                 service<InputMethodManager>().showSoftInput(search, 0)
             }
         }
@@ -718,7 +779,7 @@ class LauncherActivity : Activity() {
                 if (abs(vy) < abs(vx) * 1.5f || abs(distance) < root.dp(80f)) return false
                 val onRail = rail.visibility == View.VISIBLE && e1.x > root.width - root.dp(40f)
                 val onFolders = e1.x < root.dp(68f)
-                if (onRail || onFolders) return false
+                if (onRail || onFolders || panels.isNotEmpty()) return false
                 if (screen == Screen.HOME && distance < 0 && atBottom) show(Screen.APPS)
                 else if (screen == Screen.APPS && distance > 0 && atTop) show(Screen.HOME)
                 return false
@@ -740,8 +801,11 @@ class LauncherActivity : Activity() {
         }
     }
 
-    private fun openAppMenu(app: AppEntry, fromPrediction: Boolean = false) {
-        val items = mutableListOf<Pair<String, () -> Unit>>()
+    private fun openAppMenu(app: AppEntry, fromPrediction: Boolean = false) =
+        openPanel(Panel({ app.label }) { appItems(app, fromPrediction) })
+
+    private fun appItems(app: AppEntry, fromPrediction: Boolean): List<Item> {
+        val items = mutableListOf<Item>()
         val pinned = repo.pinned
         val folder = if (screen == Screen.FOLDER) openFolder() else null
         if (folder != null) {
@@ -751,79 +815,115 @@ class LauncherActivity : Activity() {
                 repo.updateFolder(folder.id) { it.copy(apps = moved(it.apps, app.key, step, order)) }
                 refresh()
             }
-            if (i > 0) items += getString(R.string.move_earlier) to { move(-1) }
-            if (i < order.lastIndex) items += getString(R.string.move_later) to { move(1) }
-            items += getString(R.string.remove_from_folder) to {
+            if (i > 0) items += Item(getString(R.string.move_earlier), stays = true) { move(-1) }
+            if (i < order.lastIndex) items += Item(getString(R.string.move_later), stays = true) { move(1) }
+            items += Item(getString(R.string.remove_from_folder)) {
                 repo.updateFolder(folder.id) { it.copy(apps = it.apps - app.key) }
                 refresh()
             }
         } else {
-            items += getString(R.string.add_to_folder) to { openAddToFolder(app) }
+            items += Item(getString(R.string.add_to_folder), stays = true) { openAddToFolder(app) }
         }
         if (app.key in pinned) {
             if (screen == Screen.HOME && !fromPrediction) {
                 val order = shown.map { it.key }
                 val i = order.indexOf(app.key)
-                if (i > 0) items += getString(R.string.move_earlier) to { repo.pinned = moved(pinned, app.key, -1, order); refresh() }
+                if (i > 0) items += Item(getString(R.string.move_earlier), stays = true) { repo.pinned = moved(pinned, app.key, -1, order); refresh() }
                 if (i < order.lastIndex) {
-                    items += getString(R.string.move_later) to { repo.pinned = moved(pinned, app.key, 1, order); refresh() }
+                    items += Item(getString(R.string.move_later), stays = true) { repo.pinned = moved(pinned, app.key, 1, order); refresh() }
                 }
             }
-            items += getString(R.string.unpin) to { repo.pinned = pinned - app.key; refresh() }
+            items += Item(getString(R.string.unpin)) { repo.pinned = pinned - app.key; refresh() }
         } else {
-            items += getString(R.string.pin) to { repo.pinned = pinned + app.key; refresh() }
+            items += Item(getString(R.string.pin)) { repo.pinned = pinned + app.key; refresh() }
         }
         if (screen == Screen.APPS || screen == Screen.SEARCH) {
             val hidden = repo.hidden
             items += if (app.key in hidden) {
-                getString(R.string.unhide) to { repo.hidden = hidden - app.key; refresh() }
+                Item(getString(R.string.unhide)) { repo.hidden = hidden - app.key; refresh() }
             } else {
-                getString(R.string.hide) to { repo.hidden = hidden + app.key; refresh() }
+                Item(getString(R.string.hide)) { repo.hidden = hidden + app.key; refresh() }
             }
         }
         if (app.key in repo.unpredicted) {
-            items += getString(R.string.predict_app) to { repo.unpredicted -= app.key }
+            items += Item(getString(R.string.predict_app)) { repo.unpredicted -= app.key }
         } else if (fromPrediction) {
-            items += getString(R.string.unpredict_app) to {
+            items += Item(getString(R.string.unpredict_app)) {
                 repo.unpredicted += app.key
                 repo.usage.forget(app.key)
                 updatePredictions()
             }
         }
-        items += getString(R.string.app_info) to { attempt(app) { repo.showInfo(app) } }
+        items += Item(getString(R.string.app_info)) { attempt(app) { repo.showInfo(app) } }
         if (!app.isSystem) {
-            items += getString(R.string.uninstall) to { attempt(app) { startActivity(repo.uninstallIntent(app)) } }
+            items += Item(getString(R.string.uninstall)) { attempt(app) { startActivity(repo.uninstallIntent(app)) } }
         }
-        openPanel(app.label, items)
+        return items
     }
 
-    private fun openSetup() {
-        val home = getString(if (isDefaultHome()) R.string.change_home else R.string.set_default)
-        val hiddenLabel = getString(if (showHidden) R.string.stop_showing_hidden else R.string.show_hidden)
-        openPanel(
-            getString(R.string.nav_setup),
-            listOf(
-                getString(R.string.color_scheme, palette.name) to { openColors() },
-                getString(R.string.predictions) to { openPredictionSetup() },
-                hiddenLabel to { showHidden = !showHidden; show(Screen.APPS) },
-                home to { openHomeSettings() },
-                getString(R.string.android_settings) to { startActivity(Intent(Settings.ACTION_SETTINGS)) },
-            ),
+    /** Opens a panel that has its own control, in place of any other. */
+    private fun openMainPanel(panel: Panel) {
+        panels.clear()
+        openPanel(panel)
+    }
+
+    private fun openSetup() = openMainPanel(Panel({ getString(R.string.nav_setup) }, origin = navSetup) {
+        listOf(
+            Item(getString(R.string.color_scheme, palette.name), stays = true) { openColors() },
+            Item(getString(R.string.predictions), stays = true) { openPredictionSetup() },
+            Item(getString(if (showHidden) R.string.stop_showing_hidden else R.string.show_hidden)) {
+                showHidden = !showHidden
+                show(Screen.APPS)
+            },
+            Item(getString(if (isHomeApp) R.string.change_home else R.string.set_default), stays = true) { openHomeSettings() },
+            Item(getString(R.string.android_settings), stays = true) { startActivity(Intent(Settings.ACTION_SETTINGS)) },
+            Item(getString(R.string.about), stays = true) { openPanel(aboutPanel(null)) },
         )
-    }
+    })
 
-    /** Each scheme is a button in its own main color. */
-    private fun openColors() = openPanel(
-        getString(R.string.colors),
+    /** Each scheme is a button in its own colors, and the one in use is white. Picking one shows it at once. */
+    private fun openColors() = openPanel(Panel({ getString(R.string.colors) }) {
         Palette.ALL.mapIndexed { i, scheme ->
-            scheme.name to {
+            Item(
+                scheme.name,
+                stays = true,
+                color = if (scheme === palette) Color.WHITE else scheme.primary,
+                swatches = listOf(scheme.primary, scheme.secondary, scheme.highlight, scheme.buttons[3], scheme.buttons[4]),
+            ) {
                 repo.paletteIndex = i
                 palette = scheme
                 applyPalette()
             }
-        },
-        colors = Palette.ALL.map { it.primary },
-    )
+        }
+    })
+
+    private fun aboutPanel(origin: View?): Panel {
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        val notes = listOf(
+            R.string.about_manifesto, R.string.about_author, R.string.about_trademarks, R.string.about_affiliation,
+            R.string.about_okuda, R.string.about_warranty, R.string.about_font,
+        ).map(::getString)
+        return Panel({ getString(R.string.about_version, version) }, notes, origin = origin) {
+            listOf(
+                Item(getString(R.string.read_manifesto), stays = true) { openLink(R.string.manifesto_url) },
+                Item(getString(R.string.source_code), stays = true) { openLink(R.string.source_url) },
+                Item(getString(R.string.font_license), stays = true) {
+                    val license = resources.openRawResource(R.raw.antonio_ofl).bufferedReader().use { it.readText() }
+                    openPanel(Panel({ getString(R.string.font_license) }, listOf(license)) { emptyList() })
+                },
+            )
+        }
+    }
+
+    private fun openLink(url: Int) {
+        val link = getString(url)
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        } catch (e: RuntimeException) {
+            // No browser, or one that is turned off.
+            Toast.makeText(this, getString(R.string.launch_failed, link), Toast.LENGTH_LONG).show()
+        }
+    }
 
     private fun askName(heading: String, current: String, onName: (String) -> Unit) {
         val input = EditText(this).apply {
@@ -844,52 +944,90 @@ class LauncherActivity : Activity() {
             if (name.isNotEmpty()) onName(name)
         }
         input.setOnEditorActionListener { _, _, _ ->
-            panel?.dismiss()
+            closePanels()
             save()
             true
         }
-        openPanel(heading, listOf(getString(R.string.save) to { save() }), input)
+        openPanel(Panel({ heading }, input = input) { listOf(Item(getString(R.string.save)) { save() }) })
         input.requestFocus()
+        input.post { service<InputMethodManager>().showSoftInput(input, 0) }
     }
 
-    private fun openPanel(
-        heading: String,
-        items: List<Pair<String, () -> Unit>>,
-        input: EditText? = null,
-        colors: List<Int> = palette.buttons.toList(),
-    ) {
-        panel?.dismiss()
-        val dialog = Dialog(this, R.style.Theme_Lcars_Panel)
+    // ---- Panels ----
+
+    private fun openPanel(panel: Panel) {
+        panels += panel
+        panelsChanged()
+    }
+
+    private fun closePanel() {
+        panels.removeAt(panels.lastIndex)
+        panelsChanged()
+    }
+
+    private fun closePanels() {
+        panels.clear()
+        panelsChanged()
+    }
+
+    private fun panelsChanged() {
+        hideAndroidKeyboard()
+        colorNav()
+        showPanel()
+        arrange()
+        panelView.scrollTo(0, 0)
+        if (panels.isEmpty() && screen == Screen.SEARCH) search.requestFocus()
+    }
+
+    /** Fills the main display with the open panel's controls. */
+    private fun showPanel() {
+        panelView.removeAllViews()
+        val panel = panels.lastOrNull() ?: return
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setPadding(0, 0, 0, dp(12))
         }
-        box.addView(text(26f).apply {
-            text = heading
-            setTextColor(palette.text)
-            gravity = Gravity.END
-            setPadding(0, 0, dp(4), dp(12))
+        for (note in panel.notes) box.addView(text(16f).apply {
+            text = note
+            isAllCaps = false
+            maxLines = Int.MAX_VALUE
+            ellipsize = null
+            setLineSpacing(0f, 1.15f)
+            setTextColor(palette.secondary)
+            setPadding(dp(4), 0, dp(4), dp(10))
         })
-        if (input != null) {
-            box.addView(input)
-            dialog.window?.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-            )
+        panel.input?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+            box.addView(it)
         }
-        fun add(label: String, color: Int, action: () -> Unit) {
-            box.addView(BlockView(this, rounded = true).apply {
+        fun add(label: String, color: Int, swatches: List<Int> = emptyList(), action: () -> Unit) {
+            val row = LinearLayout(this)
+            for (swatch in swatches) row.addView(BlockView(this).apply {
+                this.color = swatch
+            }, LinearLayout.LayoutParams(row.dp(14), MATCH_PARENT).apply { marginEnd = row.dp(4) })
+            row.addView(BlockView(this, rounded = true).apply {
                 this.label = label
                 this.color = color
-                asButton(label) { dialog.dismiss(); action() }
-            }, LinearLayout.LayoutParams(MATCH_PARENT, box.dp(50)).apply { topMargin = box.dp(8) })
+                asButton(label, action)
+            }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, box.dp(54)).apply { bottomMargin = box.dp(8) })
         }
-        items.forEachIndexed { i, (label, action) -> add(label, colors[i % colors.size], action) }
-        add(getString(R.string.close), palette.highlight) {}
-        dialog.setContentView(ScrollView(this).apply { addView(box) })
-        dialog.window?.setLayout(minOf(root.dp(360), (resources.displayMetrics.widthPixels * 0.9f).toInt()), WRAP_CONTENT)
-        dialog.show()
-        panel = dialog
+        panel.items().forEachIndexed { i, item ->
+            add(item.label, item.color ?: palette.buttons[i % palette.buttons.size], item.swatches) { press(panel, item) }
+        }
+        add(getString(if (panels.size > 1) R.string.back else R.string.close), palette.highlight) { closePanel() }
+        panelView.addView(box)
+        if (Build.VERSION.SDK_INT >= 28) panelView.accessibilityPaneTitle = panel.heading()
+    }
+
+    private fun press(panel: Panel, item: Item) {
+        if (!item.stays) closePanels()
+        item.action()
+        // Still the same panel: its labels may have changed.
+        if (item.stays && panels.lastOrNull() === panel) {
+            showPanel()
+            arrange()
+        }
     }
 
     private fun isDefaultHome(): Boolean {

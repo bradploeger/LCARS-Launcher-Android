@@ -79,8 +79,10 @@ class LauncherTest {
     private fun key(name: String) =
         AppRepository(context).loadApps().first { it.label == name }.key
 
+    private lateinit var current: ActivityController<LauncherActivity>
+
     private fun start(): ActivityController<LauncherActivity> =
-        Robolectric.buildActivity(LauncherActivity::class.java).setup().also { settle() }
+        Robolectric.buildActivity(LauncherActivity::class.java).setup().also { current = it; settle() }
 
     /** Lets the background app and icon loading finish. */
     private fun settle() = repeat(8) {
@@ -174,9 +176,10 @@ class LauncherTest {
         fun menu(position: Int): View {
             grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, position, 0)
             settle()
-            return ShadowDialog.getLatestDialog().window!!.decorView
+            return panel()
         }
         press(menu(0), "Move later")
+        press(panel(), "Close")
         assertEquals(listOf("Messages", "Phone"), labels(c).take(2))
         press(menu(0), "Remove from home")
         assertEquals("Phone", labels(c).first())
@@ -185,7 +188,7 @@ class LauncherTest {
         press(menu(0), "Hide from app list")
         assertFalse(first in labels(c))
         press(root(c), "Setup")
-        press(ShadowDialog.getLatestDialog().window!!.decorView, "Show hidden apps")
+        press(panel(), "Show hidden apps")
         assertTrue(first in labels(c))
     }
 
@@ -390,7 +393,17 @@ class LauncherTest {
         assertFalse(box(c).showSoftInputOnFocus)
     }
 
-    private fun dialog() = ShadowDialog.getLatestDialog().window!!.decorView
+    /** The controls in the main display. Nothing may open in a window of its own. */
+    private fun panel(): View {
+        assertEquals(null, ShadowDialog.getLatestDialog())
+        val view = LauncherActivity::class.java.getDeclaredField("panelView").apply { isAccessible = true }.get(current.get()) as View
+        assertEquals(View.VISIBLE, view.visibility)
+        return view
+    }
+
+    private fun texts() = mutableListOf<String>().also { found ->
+        find(root(current), TextView::class.java) { if (it.isShown) found += it.text.toString(); false }
+    }
 
     private fun hold(root: View, label: String) {
         find(root, BlockView::class.java) { it.label == label }!!.performLongClick()
@@ -399,8 +412,8 @@ class LauncherTest {
 
     private fun makeFolder(c: ActivityController<LauncherActivity>, name: String, vararg apps: String) {
         press(root(c), "+ Folder")
-        find(dialog(), EditText::class.java)!!.setText(name)
-        press(dialog(), "Save")
+        find(panel(), EditText::class.java)!!.setText(name)
+        press(panel(), "Save")
         for (app in apps) grid(c).performItemClick(null, labels(c).indexOf(app), 0)
         settle()
     }
@@ -438,20 +451,20 @@ class LauncherTest {
         makeFolder(c, "One", "Maps")
         makeFolder(c, "Two", "Slack")
         hold(root(c), "Two")
-        press(dialog(), "Move up")
+        press(panel(), "Move up")
         assertEquals(listOf("Two", "One"), folderNames())
         hold(root(c), "One")
-        press(dialog(), "Rename")
-        find(dialog(), EditText::class.java)!!.setText("Travel")
-        press(dialog(), "Save")
+        press(panel(), "Rename")
+        find(panel(), EditText::class.java)!!.setText("Travel")
+        press(panel(), "Save")
         assertEquals(listOf("Two", "Travel"), folderNames())
         val color = AppRepository(context).folders[1].color
         hold(root(c), "Travel")
-        press(dialog(), "Change color")
+        press(panel(), "Change color")
         assertTrue(AppRepository(context).folders[1].color != color)
         hold(root(c), "Two")
-        press(dialog(), "Delete folder")
-        press(dialog(), "Delete, keep the apps")
+        press(panel(), "Delete folder")
+        press(panel(), "Delete, keep the apps")
         assertEquals(listOf("Travel"), folderNames())
         assertEquals("Maps", AppRepository(context).loadApps().first { it.key in AppRepository(context).folders[0].apps }.label)
     }
@@ -464,17 +477,18 @@ class LauncherTest {
         press(root(c), "Home")
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 0, 0)
         settle()
-        press(dialog(), "Add to folder")
-        press(dialog(), "Work")
+        press(panel(), "Add to folder")
+        press(panel(), "Work")
         press(root(c), "Work")
         assertEquals(listOf("Slack", "Phone"), labels(c))
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
         settle()
-        press(dialog(), "Move earlier")
+        press(panel(), "Move earlier")
+        press(panel(), "Close")
         assertEquals(listOf("Phone", "Slack"), labels(c))
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
         settle()
-        press(dialog(), "Remove from folder")
+        press(panel(), "Remove from folder")
         assertEquals(listOf("Phone"), labels(c))
         assertEquals(11, AppRepository(context).pinned.size)
     }
@@ -515,11 +529,35 @@ class LauncherTest {
     fun colorsArePickedFromAList() {
         val c = start()
         press(root(c), "Setup")
-        press(dialog(), "Colors: Enterprise-D")
-        press(dialog(), "Titan")
-        assertEquals("Titan", Palette.ALL[AppRepository(context).paletteIndex].name)
-        press(root(c), "Setup")
-        press(dialog(), "Colors: Titan")
+        press(panel(), "Colors: Galaxy Class")
+        press(panel(), "Defiant Class")
+        assertEquals("Defiant Class", Palette.ALL[AppRepository(context).paletteIndex].name)
+        // The list stays open to try others, and Back goes up one level at a time.
+        assertTrue("Colors" in texts())
+        shot(root(c), "defiant-colors")
+        @Suppress("DEPRECATION")
+        c.get().onBackPressed()
+        settle()
+        assertTrue(find(panel(), BlockView::class.java) { it.label == "Colors: Defiant Class" } != null)
+        shot(root(c), "phone-setup")
+        @Suppress("DEPRECATION")
+        c.get().onBackPressed()
+        settle()
+        assertTrue("Primary access" in texts())
+    }
+
+    @Test
+    fun closingAMenuReturnsToTheSearch() {
+        val c = start()
+        press(root(c), "Search")
+        type(c, "CA")
+        grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 0, 0)
+        settle()
+        assertEquals(View.GONE, keys(c).visibility)
+        assertTrue("Calculator" in texts() || "Calendar" in texts())
+        press(panel(), "Close")
+        assertEquals(View.VISIBLE, keys(c).visibility)
+        assertEquals("CA", box(c).text.toString())
     }
 
     @Test
@@ -623,7 +661,7 @@ class LauncherTest {
         // A menu on a prediction can turn it off for good, and the full list can turn it back on.
         predictedButton(c, "Weather").performLongClick()
         settle()
-        press(dialog(), "Never predict this app")
+        press(panel(), "Never predict this app")
         assertEquals(emptyList<String>(), predictedLabels(c))
         assertTrue(UsageHistory(context).all().isEmpty())
         press(root(c), "Apps")
@@ -632,7 +670,7 @@ class LauncherTest {
         assertTrue(UsageHistory(context).all().isEmpty())
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, weather, 0)
         settle()
-        press(dialog(), "Predict this app")
+        press(panel(), "Predict this app")
         grid(c).performItemClick(null, weather, 0)
         press(root(c), "Home")
         predictedButton(c, "Weather").performClick()
@@ -646,19 +684,21 @@ class LauncherTest {
         val c = start()
         assertEquals(listOf("Zoom"), predictedLabels(c))
         press(root(c), "Setup")
-        press(dialog(), "Predictions")
-        press(dialog(), "Turn predictions off")
+        press(panel(), "Predictions")
+        press(panel(), "Turn predictions off")
+        press(root(c), "Home")
         assertEquals(emptyList<String>(), predictedLabels(c))
         grid(c).performItemClick(null, 0, 0)
         assertEquals(setOf(key("Zoom")), UsageHistory(context).all().keys)
         press(root(c), "Setup")
-        press(dialog(), "Predictions")
-        press(dialog(), "Turn predictions on")
+        press(panel(), "Predictions")
+        press(panel(), "Turn predictions on")
+        press(root(c), "Home")
         assertEquals(listOf("Zoom"), predictedLabels(c))
         press(root(c), "Setup")
-        press(dialog(), "Predictions")
-        press(dialog(), "Erase what it learned")
-        press(dialog(), "Erase and start over")
+        press(panel(), "Predictions")
+        press(panel(), "Erase what it learned")
+        press(panel(), "Erase and start over")
         assertEquals(emptyList<String>(), predictedLabels(c))
         assertTrue(UsageHistory(context).all().isEmpty())
     }
@@ -668,6 +708,30 @@ class LauncherTest {
         UsageHistory(context).record(key("Zoom"), LocalDateTime.now())
         AppRepository(context).hidden = setOf(key("Zoom"))
         assertEquals(emptyList<String>(), predictedLabels(start()))
+    }
+
+    @Test
+    fun tappingTheCornerOpensAbout() {
+        pinSome()
+        val c = start()
+        // A real touch on the word LCARS, to show that nothing covers it.
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            MotionEvent.obtain(now, now, action, 90f, 50f, 0).also { root(c).dispatchTouchEvent(it); it.recycle() }
+        }
+        settle()
+        for (words in listOf("0.7", "manifesto", "CBS Studios", "Okuda", "warranty")) {
+            assertTrue(words, texts().any { words in it })
+        }
+        shot(root(c), "phone-about")
+        press(panel(), "Font license")
+        assertTrue(find(panel(), TextView::class.java) { "PERMISSION & CONDITIONS" in it.text } != null)
+        press(panel(), "Back")
+        press(root(c), "Setup")
+        press(panel(), "About")
+        press(panel(), "Read the manifesto")
+        val opened = shadowOf(c.get()).nextStartedActivity
+        assertEquals("https://bradploeger.com/manifesto/", opened.dataString)
     }
 
     @Test
@@ -710,20 +774,22 @@ class LauncherTest {
         press(root(c), "Home")
         grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
         settle()
-        shot(ShadowDialog.getLatestDialog().window!!.decorView, "$prefix-menu")
-        press(dialog(), "Close")
+        shot(root(c), "$prefix-menu")
+        press(panel(), "Close")
         makeFolder(c, "Media", "Spotify", "Netflix", "YouTube", "YouTube Music")
         shot(root(c), "$prefix-choose")
         makeFolder(c, "Work", "Slack", "Zoom")
         makeFolder(c, "Entertainment")
         hold(root(c), "Media")
-        shot(dialog(), "$prefix-folder-menu")
-        press(dialog(), "Close")
+        shot(root(c), "$prefix-folder-menu")
+        press(panel(), "Close")
         press(root(c), "Media")
         shot(root(c), "$prefix-folder")
         press(root(c), "+ Folder")
-        shot(dialog(), "$prefix-new-folder")
-        press(dialog(), "Close")
+        shot(root(c), "$prefix-new-folder")
+        press(root(c), "Setup")
+        press(panel(), "Colors: Galaxy Class")
+        shot(root(c), "$prefix-colors")
         AppRepository(context).paletteIndex = 1
         val other = start()
         fakeIcons(other)
