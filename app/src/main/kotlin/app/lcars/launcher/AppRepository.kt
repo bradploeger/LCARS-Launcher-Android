@@ -80,16 +80,13 @@ class AppRepository(private val context: Context) {
         get() = prefs.getInt("palette", 0).coerceIn(Palette.ALL.indices)
         set(value) = prefs.edit().putInt("palette", value).apply()
 
-    /** Swaps a pinned app with its neighbor among the apps that are [visible]. */
-    fun movePinned(key: String, step: Int, visible: List<String>) {
-        val other = visible.getOrNull(visible.indexOf(key) + step) ?: return
-        val list = pinned.toMutableList()
-        val from = list.indexOf(key)
-        val to = list.indexOf(other)
-        if (from < 0 || to < 0) return
-        list[from] = other
-        list[to] = key
-        pinned = list
+    var folders: List<Folder>
+        get() = foldersFromJson(prefs.getString("folders", null) ?: "[]")
+        set(value) = prefs.edit().putString("folders", foldersToJson(value)).apply()
+
+    /** Changes one folder and saves it. Does nothing if the folder is gone. */
+    fun updateFolder(id: String, change: (Folder) -> Folder) {
+        folders = folders.map { if (it.id == id) change(it) else it }
     }
 
     /** On first run, pins the phone's own dialer, messages, browser and so on. */

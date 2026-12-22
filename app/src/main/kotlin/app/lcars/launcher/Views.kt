@@ -123,7 +123,11 @@ class BlockView(context: Context, private val rounded: Boolean = false) : View(c
         if (label.isEmpty()) return
         textPaint.textSize = sp(17f)
         val end = if (rounded) dp(24f) else dp(8f)
-        val text = TextUtils.ellipsize(label.uppercase(), textPaint, w - end * 1.5f, TextUtils.TruncateAt.END)
+        val space = w - end * 1.5f
+        // Shrink a longer label a little before cutting it off.
+        val needed = textPaint.measureText(label.uppercase())
+        if (needed > space) textPaint.textSize *= (space / needed * 0.98f).coerceAtLeast(0.7f)
+        val text = TextUtils.ellipsize(label.uppercase(), textPaint, space, TextUtils.TruncateAt.END)
         val y = if (rounded) h / 2 - (textPaint.ascent() + textPaint.descent()) / 2 else h - dp(7f)
         canvas.drawText(text, 0, text.length, w - end, y, textPaint)
     }

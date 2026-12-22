@@ -29,6 +29,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
@@ -36,16 +37,18 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.time.LocalDateTime
 import java.util.Calendar
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
 class LauncherActivity : Activity() {
-    private enum class Screen { HOME, APPS, SEARCH }
+    private enum class Screen { HOME, APPS, SEARCH, FOLDER, CHOOSE }
 
     private lateinit var repo: AppRepository
     private lateinit var launcherApps: LauncherApps
@@ -58,6 +61,7 @@ class LauncherActivity : Activity() {
     private var shown: List<AppEntry> = emptyList()
     private var screen = Screen.HOME
     private var showHidden = false
+    private var folderId: String? = null
     private var palette = Palette.ALL[0]
     private var panel: Dialog? = null
 
@@ -65,7 +69,9 @@ class LauncherActivity : Activity() {
     private lateinit var topElbow: ElbowView
     private lateinit var bottomElbow: ElbowView
     private lateinit var idBlock: BlockView
-    private lateinit var filler: BlockView
+    private lateinit var addFolder: BlockView
+    private lateinit var folderList: LinearLayout
+    private lateinit var done: BlockView
     private lateinit var navHome: BlockView
     private lateinit var navApps: BlockView
     private lateinit var navSearch: BlockView
@@ -93,6 +99,7 @@ class LauncherActivity : Activity() {
         setContentView(root)
         applyInsets()
         applyPalette()
+        folderId = savedInstanceState?.getString("folder")
         show(savedInstanceState?.getString("screen")?.let { Screen.valueOf(it) } ?: Screen.HOME)
         launcherApps.registerCallback(packageCallback, main)
         reload()
@@ -132,6 +139,7 @@ class LauncherActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("screen", screen.name)
+        outState.putString("folder", folderId)
     }
 
     /** The Home button or gesture, pressed while the launcher is already open. */
@@ -142,10 +150,10 @@ class LauncherActivity : Activity() {
         grid.smoothScrollToPosition(0)
     }
 
-    /** Back leaves the app list or search, and does nothing on the home screen. */
+    /** Back goes from choosing apps to the folder, then home. It does nothing on the home screen. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (screen != Screen.HOME) show(Screen.HOME)
+        if (screen == Screen.CHOOSE) show(Screen.FOLDER) else if (screen != Screen.HOME) show(Screen.HOME)
     }
 
     // ---- Layout ----
@@ -185,14 +193,24 @@ class LauncherActivity : Activity() {
 
         // Lower section: side column with the controls, and the apps.
         bottomElbow = ElbowView(this, top = true, columnWidth = column.toFloat(), barHeight = bar)
-        filler = BlockView(this).apply { label = "47-1701" }
+        addFolder = nav(R.string.add_folder) { createFolder() }.apply {
+            contentDescription = getString(R.string.new_folder)
+            minimumHeight = dp(48)
+        }
+        folderList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Fills the space above the controls, and scrolls when there are more folders than fit.
+        val folderScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(folderList)
+        }
         navHome = nav(R.string.nav_home) { show(Screen.HOME) }
         navApps = nav(R.string.nav_apps) { show(Screen.APPS) }
         navSearch = nav(R.string.nav_search) { show(Screen.SEARCH) }
         navSetup = nav(R.string.nav_setup) { openSetup() }
         val side = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(filler, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(folderScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             for (button in listOf(navSearch, navSetup, navApps, navHome)) {
                 addView(button, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = gap })
             }
@@ -224,6 +242,10 @@ class LauncherActivity : Activity() {
             label = getString(R.string.set_default)
             asButton(label) { openHomeSettings() }
         }
+        done = BlockView(this, rounded = true).apply {
+            label = getString(R.string.done)
+            asButton(label) { show(Screen.FOLDER) }
+        }
         grid = GridView(this).apply {
             columnWidth = dp(124)
             numColumns = GridView.AUTO_FIT
@@ -235,9 +257,11 @@ class LauncherActivity : Activity() {
             isVerticalScrollBarEnabled = false
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = this@LauncherActivity.adapter
-            setOnItemClickListener { _, _, position, _ -> launch(shown[position]) }
+            setOnItemClickListener { _, _, position, _ ->
+                if (screen == Screen.CHOOSE) toggleInFolder(shown[position]) else launch(shown[position])
+            }
             setOnItemLongClickListener { _, _, position, _ ->
-                openAppMenu(shown[position])
+                if (screen != Screen.CHOOSE) openAppMenu(shown[position])
                 true
             }
         }
@@ -263,6 +287,7 @@ class LauncherActivity : Activity() {
                 addView(search, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
             }, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)))
             addView(defaultPrompt, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
+            addView(done, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
             addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
         val lower = FrameLayout(this).apply {
@@ -324,7 +349,7 @@ class LauncherActivity : Activity() {
         topElbow.palette = palette
         bottomElbow.palette = palette
         idBlock.color = palette.highlight
-        filler.color = palette.primary
+        done.color = palette.highlight
         defaultPrompt.color = palette.highlight
         rail.color = palette.text
         for (t in listOf(clock, title)) t.setTextColor(palette.text)
@@ -341,11 +366,106 @@ class LauncherActivity : Activity() {
         navSetup.color = palette.buttons[4]
         navApps.color = shade(screen == Screen.APPS, palette.buttons[3])
         navHome.color = shade(screen == Screen.HOME, palette.primary)
+        addFolder.color = palette.primary
+        showFolderButtons()
+    }
+
+    // ---- Folders ----
+
+    private fun openFolder(): Folder? = repo.folders.firstOrNull { it.id == folderId }
+
+    private fun showFolderButtons() {
+        folderList.removeAllViews()
+        folderList.addView(addFolder, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        val inFolder = screen == Screen.FOLDER || screen == Screen.CHOOSE
+        for (folder in repo.folders) {
+            val block = BlockView(this).apply {
+                label = folder.name
+                color = if (inFolder && folder.id == folderId) Color.WHITE else folderColor(folder)
+                asButton(folder.name) {
+                    folderId = folder.id
+                    show(Screen.FOLDER)
+                }
+                setOnLongClickListener {
+                    openFolderMenu(folder)
+                    true
+                }
+            }
+            folderList.addView(block, LinearLayout.LayoutParams(MATCH_PARENT, root.dp(52)).apply { topMargin = root.dp(5) })
+        }
+    }
+
+    private fun folderColor(folder: Folder) = palette.buttons[Math.floorMod(folder.color, palette.buttons.size)]
+
+    /** Asks for a name, then opens the new folder. With no [firstApp], goes on to choosing its apps. */
+    private fun createFolder(firstApp: AppEntry? = null) = askName(getString(R.string.new_folder), "") { name ->
+        val folders = repo.folders
+        // The next color along, so neighbors differ.
+        val color = (folders.lastOrNull()?.color ?: 0) + 1
+        val folder = Folder(UUID.randomUUID().toString(), name, color, listOfNotNull(firstApp?.key))
+        repo.folders = folders + folder
+        folderId = folder.id
+        show(if (firstApp == null) Screen.CHOOSE else Screen.FOLDER)
+    }
+
+    private fun toggleInFolder(app: AppEntry) {
+        val folder = openFolder() ?: return show(Screen.HOME)
+        repo.updateFolder(folder.id) { it.copy(apps = if (app.key in it.apps) it.apps - app.key else it.apps + app.key) }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun openFolderMenu(folder: Folder) {
+        val folders = repo.folders
+        val index = folders.indexOfFirst { it.id == folder.id }
+        if (index < 0) return
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        items += getString(R.string.choose_apps) to { folderId = folder.id; show(Screen.CHOOSE) }
+        items += getString(R.string.rename) to {
+            askName(getString(R.string.rename), folder.name) { name ->
+                repo.updateFolder(folder.id) { it.copy(name = name) }
+                foldersChanged()
+            }
+        }
+        items += getString(R.string.change_color) to {
+            repo.updateFolder(folder.id) { it.copy(color = (it.color + 1) % palette.buttons.size) }
+            foldersChanged()
+            repo.folders.firstOrNull { it.id == folder.id }?.let { openFolderMenu(it) }
+        }
+        if (index > 0) items += getString(R.string.move_up) to { repo.folders = moved(folders, folders[index], -1); foldersChanged() }
+        if (index < folders.lastIndex) {
+            items += getString(R.string.move_down) to { repo.folders = moved(folders, folders[index], 1); foldersChanged() }
+        }
+        items += getString(R.string.delete_folder) to {
+            openPanel(
+                getString(R.string.delete_folder_title, folder.name),
+                listOf(getString(R.string.delete_folder_confirm) to {
+                    repo.folders = repo.folders.filter { it.id != folder.id }
+                    if (folderId == folder.id && (screen == Screen.FOLDER || screen == Screen.CHOOSE)) show(Screen.HOME)
+                    else foldersChanged()
+                }),
+            )
+        }
+        openPanel(folder.name, items)
+    }
+
+    private fun openAddToFolder(app: AppEntry) {
+        val items = repo.folders.filter { app.key !in it.apps }.map { folder ->
+            folder.name to { repo.updateFolder(folder.id) { it.copy(apps = it.apps + app.key) }; refresh() }
+        }
+        openPanel(app.label, items + (getString(R.string.new_folder) to { createFolder(app) }))
+    }
+
+    private fun foldersChanged() {
+        showFolderButtons()
+        refresh()
     }
 
     // ---- Screens ----
 
-    private fun show(next: Screen) {
+    private fun show(requested: Screen) {
+        // The folder can be gone, for example after a restart.
+        val needsFolder = requested == Screen.FOLDER || requested == Screen.CHOOSE
+        val next = if (needsFolder && openFolder() == null) Screen.HOME else requested
         screen = next
         val keyboard = service<InputMethodManager>()
         val searching = next == Screen.SEARCH
@@ -358,7 +478,7 @@ class LauncherActivity : Activity() {
         } else {
             keyboard.hideSoftInputFromWindow(root.windowToken, 0)
         }
-        title.setText(if (next == Screen.HOME) R.string.title_home else R.string.title_apps)
+        done.visibility = if (next == Screen.CHOOSE) View.VISIBLE else View.GONE
         colorNav()
         refresh()
         grid.setSelection(0)
@@ -385,13 +505,29 @@ class LauncherActivity : Activity() {
                 val byKey = apps.associateBy { it.key }
                 repo.pinned.mapNotNull { byKey[it] }
             }
-            Screen.APPS -> listed
+            Screen.APPS, Screen.CHOOSE -> listed
+            Screen.FOLDER -> {
+                val byKey = apps.associateBy { it.key }
+                openFolder()?.apps.orEmpty().mapNotNull { byKey[it] }
+            }
             Screen.SEARCH -> search(listed, search.text.toString())
         }
-        rail.visibility = if (screen == Screen.APPS) View.VISIBLE else View.GONE
+        title.text = when (screen) {
+            Screen.HOME -> getString(R.string.title_home)
+            Screen.FOLDER -> openFolder()?.name
+            Screen.CHOOSE -> getString(R.string.title_choose, openFolder()?.name)
+            else -> getString(R.string.title_apps)
+        }
+        rail.visibility = if (screen == Screen.APPS || screen == Screen.CHOOSE) View.VISIBLE else View.GONE
         rail.letters = shown.map { it.section }.distinct()
         empty.visibility = if (loaded && shown.isEmpty()) View.VISIBLE else View.GONE
-        empty.setText(if (screen == Screen.HOME) R.string.empty_home else R.string.empty_search)
+        empty.setText(
+            when (screen) {
+                Screen.HOME -> R.string.empty_home
+                Screen.FOLDER -> R.string.empty_folder
+                else -> R.string.empty_search
+            },
+        )
         adapter.notifyDataSetChanged()
     }
 
@@ -418,7 +554,8 @@ class LauncherActivity : Activity() {
                 val distance = e2.y - (e1 ?: return false).y
                 if (abs(vy) < abs(vx) * 1.5f || abs(distance) < root.dp(80f)) return false
                 val onRail = rail.visibility == View.VISIBLE && e1.x > root.width - root.dp(40f)
-                if (onRail) return false
+                val onFolders = e1.x < root.dp(68f)
+                if (onRail || onFolders) return false
                 if (screen == Screen.HOME && distance < 0 && atBottom) show(Screen.APPS)
                 else if (screen == Screen.APPS && distance > 0 && atTop) show(Screen.HOME)
                 return false
@@ -440,20 +577,37 @@ class LauncherActivity : Activity() {
     private fun openAppMenu(app: AppEntry) {
         val items = mutableListOf<Pair<String, () -> Unit>>()
         val pinned = repo.pinned
+        val folder = if (screen == Screen.FOLDER) openFolder() else null
+        if (folder != null) {
+            val order = shown.map { it.key }
+            val i = order.indexOf(app.key)
+            fun move(step: Int) {
+                repo.updateFolder(folder.id) { it.copy(apps = moved(it.apps, app.key, step, order)) }
+                refresh()
+            }
+            if (i > 0) items += getString(R.string.move_earlier) to { move(-1) }
+            if (i < order.lastIndex) items += getString(R.string.move_later) to { move(1) }
+            items += getString(R.string.remove_from_folder) to {
+                repo.updateFolder(folder.id) { it.copy(apps = it.apps - app.key) }
+                refresh()
+            }
+        } else {
+            items += getString(R.string.add_to_folder) to { openAddToFolder(app) }
+        }
         if (app.key in pinned) {
             if (screen == Screen.HOME) {
                 val order = shown.map { it.key }
                 val i = order.indexOf(app.key)
-                if (i > 0) items += getString(R.string.move_earlier) to { repo.movePinned(app.key, -1, order); refresh() }
+                if (i > 0) items += getString(R.string.move_earlier) to { repo.pinned = moved(pinned, app.key, -1, order); refresh() }
                 if (i < order.lastIndex) {
-                    items += getString(R.string.move_later) to { repo.movePinned(app.key, 1, order); refresh() }
+                    items += getString(R.string.move_later) to { repo.pinned = moved(pinned, app.key, 1, order); refresh() }
                 }
             }
             items += getString(R.string.unpin) to { repo.pinned = pinned - app.key; refresh() }
         } else {
             items += getString(R.string.pin) to { repo.pinned = pinned + app.key; refresh() }
         }
-        if (screen != Screen.HOME) {
+        if (screen == Screen.APPS || screen == Screen.SEARCH) {
             val hidden = repo.hidden
             items += if (app.key in hidden) {
                 getString(R.string.unhide) to { repo.hidden = hidden - app.key; refresh() }
@@ -487,7 +641,34 @@ class LauncherActivity : Activity() {
         )
     }
 
-    private fun openPanel(heading: String, items: List<Pair<String, () -> Unit>>) {
+    private fun askName(heading: String, current: String, onName: (String) -> Unit) {
+        val input = EditText(this).apply {
+            typeface = LcarsFont.get(context)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, sp(24f))
+            setText(current)
+            setSelection(current.length)
+            setHint(R.string.folder_name_hint)
+            setTextColor(palette.text)
+            setHintTextColor(palette.secondary)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            filters = arrayOf(android.text.InputFilter.LengthFilter(24))
+        }
+        fun save() {
+            val name = input.text.toString().trim()
+            if (name.isNotEmpty()) onName(name)
+        }
+        input.setOnEditorActionListener { _, _, _ ->
+            panel?.dismiss()
+            save()
+            true
+        }
+        openPanel(heading, listOf(getString(R.string.save) to { save() }), input)
+        input.requestFocus()
+    }
+
+    private fun openPanel(heading: String, items: List<Pair<String, () -> Unit>>, input: EditText? = null) {
         panel?.dismiss()
         val dialog = Dialog(this, R.style.Theme_Lcars_Panel)
         val box = LinearLayout(this).apply {
@@ -501,6 +682,12 @@ class LauncherActivity : Activity() {
             gravity = Gravity.END
             setPadding(0, 0, dp(4), dp(12))
         })
+        if (input != null) {
+            box.addView(input)
+            dialog.window?.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            )
+        }
         fun add(label: String, color: Int, action: () -> Unit) {
             box.addView(BlockView(this, rounded = true).apply {
                 this.label = label
@@ -510,7 +697,7 @@ class LauncherActivity : Activity() {
         }
         items.forEachIndexed { i, (label, action) -> add(label, palette.buttons[i % palette.buttons.size], action) }
         add(getString(R.string.close), palette.highlight) {}
-        dialog.setContentView(android.widget.ScrollView(this).apply { addView(box) })
+        dialog.setContentView(ScrollView(this).apply { addView(box) })
         dialog.window?.setLayout(minOf(root.dp(360), (resources.displayMetrics.widthPixels * 0.9f).toInt()), WRAP_CONTENT)
         dialog.show()
         panel = dialog
@@ -575,7 +762,14 @@ class LauncherActivity : Activity() {
         override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
             val view = recycled as? AppButton ?: AppButton(this@LauncherActivity)
             val app = shown[position]
-            view.bind(app, palette.colorFor(app.component.packageName), dimmed = app.key in repo.hidden)
+            val choosing = screen == Screen.CHOOSE
+            val chosen = choosing && app.key in openFolder()?.apps.orEmpty()
+            val dimmed = if (choosing) !chosen else app.key in repo.hidden
+            view.bind(app, palette.colorFor(app.component.packageName), dimmed)
+            if (choosing) {
+                view.contentDescription =
+                    getString(if (chosen) R.string.in_folder else R.string.not_in_folder, app.label)
+            }
             view.icon = repo.cachedIcon(app)
             if (view.icon == null) {
                 val size = view.dp(38)

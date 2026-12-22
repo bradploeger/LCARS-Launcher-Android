@@ -29,5 +29,24 @@
     <string name="android_settings">Android settings</string>
     <string name="change_home">Change home screen app</string>
     <string name="launch_failed">Unable to open %s</string>
+    <string name="add_folder">+ Folder</string>
+    <string name="new_folder">New folder</string>
+    <string name="folder_name_hint">Folder name</string>
+    <string name="save">Save</string>
+    <string name="done">Done</string>
+    <string name="title_choose">Choose: %s</string>
+    <string name="empty_folder">Press and hold this folder to choose its apps.</string>
+    <string name="choose_apps">Choose apps</string>
+    <string name="rename">Rename</string>
+    <string name="change_color">Change color</string>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
+    <string name="delete_folder">Delete folder</string>
+    <string name="delete_folder_title">Delete %s?</string>
+    <string name="delete_folder_confirm">Delete, keep the apps</string>
+    <string name="add_to_folder">Add to folder</string>
+    <string name="remove_from_folder">Remove from folder</string>
+    <string name="in_folder">%s, in folder</string>
+    <string name="not_in_folder">%s, not in folder</string>
     <string name="index_rail">Jump to letter</string>
 </resources>
