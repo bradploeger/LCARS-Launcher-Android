@@ -23,6 +23,7 @@
     <string name="app_info">App info</string>
     <string name="uninstall">Uninstall</string>
     <string name="close">Close</string>
+    <string name="back">Back</string>
     <string name="colors">Colors</string>
     <string name="color_scheme">Colors: %s</string>
     <string name="show_hidden">Show hidden apps</string>

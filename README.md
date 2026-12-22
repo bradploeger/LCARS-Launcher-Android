@@ -21,7 +21,7 @@ with your computer's own debug key, and a phone that has the other version must 
 
 ## Code
 
-- `LauncherActivity.kt` screens, menus, gestures
+- `LauncherActivity.kt` screens, menus (shown in the main display, never as pop-ups), gestures
 - `Views.kt` the LCARS shapes: elbow, block, app button, A to Z strip
 - `AppRepository.kt` installed apps, icons, pinned and hidden apps
 - `Predictions.kt` learns when apps are opened and picks the likely ones for the home screen
