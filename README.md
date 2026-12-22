@@ -3,6 +3,12 @@
 An Android home screen (launcher) in the style of the LCARS computer displays from Star Trek.
 Kotlin, plain Android views, no third-party libraries. Android 8.0 and up.
 
+## Inspiration
+
+Michael Okuda, who designed LCARS, describes the interface in this video:
+
+[![Watch Michael Okuda describe the LCARS interface on YouTube](https://img.youtube.com/vi/ewF5hbJXMtE/hqdefault.jpg)](https://www.youtube.com/watch?v=ewF5hbJXMtE)
+
 ## Build
 
 In Android Studio: open this folder and run the `app` configuration. Or on the command line,
