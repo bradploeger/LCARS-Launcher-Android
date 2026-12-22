@@ -34,6 +34,11 @@ object LcarsFont {
         cached ?: context.resources.getFont(R.font.antonio).also { cached = it }
 }
 
+class Battery(val percent: Int, val charging: Boolean) {
+    /** Out of ten. */
+    val litCells: Int get() = (percent + 9) / 10
+}
+
 /**
  * The swept corner that joins the side column to a horizontal bar.
  * [top] true: the bar is at the top and the column goes down. False: the reverse.
@@ -46,8 +51,31 @@ class ElbowView(
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private val bolt = Path()
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = LcarsFont.get(context)
+        color = 0xFF000000.toInt()
+    }
+
+    /** Written at the top of the column. */
+    var label = ""
+        set(value) { field = value; invalidate() }
+
+    /** When set, the long part of the bar is a battery gauge, with the number in the box at its end. */
+    var battery: Battery? = null
+        set(value) { field = value; invalidate() }
     var palette: Palette = Palette.ALL[0]
         set(value) { field = value; invalidate() }
+
+    init {
+        // Room for both curves.
+        minimumHeight = dp(76)
+    }
+
+    /** Takes only the height it is given, so it never stretches a wrap_content parent. */
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) = setMeasuredDimension(
+        MeasureSpec.getSize(widthSpec), resolveSize(suggestedMinimumHeight, heightSpec),
+    )
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = buildPath(w.toFloat(), h.toFloat())
 
@@ -75,19 +103,74 @@ class ElbowView(
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val gap = dp(5f)
-        if (!top) canvas.scale(1f, -1f, 0f, height / 2f)
         paint.color = if (top) palette.secondary else palette.primary
+        canvas.save()
+        if (!top) canvas.scale(1f, -1f, 0f, height / 2f)
         canvas.drawPath(path, paint)
-        var x = elbowEnd(w) + gap
-        val rest = w - x
-        val colors = intArrayOf(palette.highlight, palette.primary, palette.secondary)
-        val shares = floatArrayOf(0.16f, 0.6f, 0.24f)
-        for (i in shares.indices) {
-            val next = if (i == shares.lastIndex) w else x + rest * shares[i]
-            paint.color = colors[i]
-            canvas.drawRect(x, 0f, next - if (i == shares.lastIndex) 0f else gap, barHeight, paint)
-            x = next
+        canvas.restore()
+
+        val barTop = if (top) 0f else height - barHeight
+        val start = elbowEnd(w) + gap
+        val smallEnd = start + (w - start) * 0.16f
+        val longEnd = start + (w - start) * 0.76f
+        val small = RectF(start, barTop, smallEnd - gap, barTop + barHeight)
+        val long = RectF(smallEnd, barTop, longEnd - gap, barTop + barHeight)
+        val end = RectF(longEnd, barTop, w, barTop + barHeight)
+        paint.color = palette.highlight
+        canvas.drawRect(small, paint)
+        paint.color = palette.secondary
+        canvas.drawRect(end, paint)
+        val charge = battery
+        if (charge == null) {
+            paint.color = palette.primary
+            canvas.drawRect(long, paint)
+        } else {
+            drawCells(canvas, long, charge)
+            drawText(canvas, "${charge.percent}%", end.centerX(), end.centerY(), Paint.Align.CENTER)
+            if (charge.charging) drawBolt(canvas, small)
         }
+        if (label.isNotEmpty()) drawText(canvas, label, columnWidth - dp(8f), dp(16f), Paint.Align.RIGHT)
+    }
+
+    /** Ten cells, one for each tenth of the charge. The last one to go out is still lit at 1%. */
+    private fun drawCells(canvas: Canvas, area: RectF, charge: Battery) {
+        val cellGap = dp(2f)
+        val cell = (area.width() + cellGap) / 10
+        val low = charge.percent <= 15 && !charge.charging
+        for (i in 0 until 10) {
+            paint.color = if (low) LOW_BATTERY else palette.primary
+            paint.alpha = if (i < charge.litCells) 255 else 70
+            val x = area.left + i * cell
+            canvas.drawRect(x, area.top, x + cell - cellGap, area.bottom, paint)
+        }
+        paint.alpha = 255
+    }
+
+    private fun drawBolt(canvas: Canvas, area: RectF) {
+        val u = area.height() * 0.4f
+        val x = area.centerX()
+        val y = area.centerY()
+        bolt.rewind()
+        bolt.moveTo(x + u * 0.25f, y - u)
+        bolt.lineTo(x - u * 0.6f, y + u * 0.15f)
+        bolt.lineTo(x - u * 0.05f, y + u * 0.15f)
+        bolt.lineTo(x - u * 0.25f, y + u)
+        bolt.lineTo(x + u * 0.6f, y - u * 0.15f)
+        bolt.lineTo(x + u * 0.05f, y - u * 0.15f)
+        bolt.close()
+        paint.color = 0xFF000000.toInt()
+        canvas.drawPath(bolt, paint)
+    }
+
+    private fun drawText(canvas: Canvas, text: String, x: Float, middle: Float, align: Paint.Align) {
+        // Not scaled with the system font size: the bar has a fixed height.
+        textPaint.textSize = dp(16f)
+        textPaint.textAlign = align
+        canvas.drawText(text, x, middle - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
+    }
+
+    private companion object {
+        const val LOW_BATTERY = 0xFFFF4433.toInt()
     }
 }
 

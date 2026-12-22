@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
+import android.os.BatteryManager
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
@@ -485,6 +486,62 @@ class LauncherTest {
         assertEquals(emptyList<String>(), folderNames())
     }
 
+    private fun setBattery(percent: Int, charging: Boolean) {
+        @Suppress("DEPRECATION")
+        context.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED)
+                .putExtra(BatteryManager.EXTRA_LEVEL, percent)
+                .putExtra(BatteryManager.EXTRA_SCALE, 100)
+                .putExtra(BatteryManager.EXTRA_PLUGGED, if (charging) BatteryManager.BATTERY_PLUGGED_USB else 0),
+        )
+        settle()
+    }
+
+    @Test
+    fun batteryGaugeFollowsTheCharge() {
+        val c = start()
+        val gauge = find(root(c), ElbowView::class.java) { it.label == "LCARS" }!!
+        for ((percent, cells) in listOf(100 to 10, 91 to 10, 90 to 9, 11 to 2, 1 to 1, 0 to 0)) {
+            setBattery(percent, charging = false)
+            assertEquals(percent, gauge.battery!!.percent)
+            assertEquals(cells, gauge.battery!!.litCells)
+        }
+        setBattery(50, charging = true)
+        assertTrue(gauge.battery!!.charging)
+        assertEquals("Battery 50%, charging", gauge.contentDescription)
+    }
+
+    @Test
+    fun colorsArePickedFromAList() {
+        val c = start()
+        press(root(c), "Setup")
+        press(dialog(), "Colors: Enterprise-D")
+        press(dialog(), "Titan")
+        assertEquals("Titan", Palette.ALL[AppRepository(context).paletteIndex].name)
+        press(root(c), "Setup")
+        press(dialog(), "Colors: Titan")
+    }
+
+    @Test
+    fun blackTextIsReadableOnEveryColor() {
+        for (p in Palette.ALL) for (color in p.buttons + listOf(p.primary, p.secondary, p.highlight, p.text)) {
+            val contrast = (Color.luminance(color) + 0.05f) / 0.05f
+            assertTrue("${p.name} ${Integer.toHexString(color)} $contrast", contrast >= 4.5f)
+        }
+    }
+
+    @Test
+    fun screenshotsColors() {
+        pinSome()
+        for ((i, p) in Palette.ALL.withIndex()) {
+            AppRepository(context).paletteIndex = i
+            val c = start()
+            fakeIcons(c)
+            setBattery(73, charging = true)
+            shot(root(c), "colors-${p.name}")
+        }
+    }
+
     @Test
     fun stardateCountsAThousandAYear() {
         assertEquals("41000.0", stardate(LocalDateTime.of(1987, 1, 1, 0, 0)))
@@ -503,6 +560,11 @@ class LauncherTest {
         pinSome()
         val c = start()
         fakeIcons(c)
+        setBattery(12, charging = false)
+        shot(root(c), "$prefix-home-low")
+        setBattery(100, charging = true)
+        shot(root(c), "$prefix-home-full")
+        setBattery(73, charging = false)
         shot(root(c), "$prefix-home")
         press(root(c), "Apps")
         shot(root(c), "$prefix-apps")
