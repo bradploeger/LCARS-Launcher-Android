@@ -1,0 +1,37 @@
+package app.lcars.launcher
+
+/** A color scheme. Every color in it must stay readable with black text on top. */
+class Palette(
+    val name: String,
+    val primary: Int,
+    val secondary: Int,
+    val highlight: Int,
+    val text: Int,
+    val buttons: IntArray,
+) {
+    /** The same app always gets the same color, so it can be found by color. */
+    fun colorFor(key: String): Int = buttons[Math.floorMod(key.hashCode(), buttons.size)]
+
+    companion object {
+        private fun c(rgb: Int) = rgb or (0xFF shl 24)
+
+        val ALL = listOf(
+            Palette(
+                "Enterprise-D", c(0xFF9900), c(0xCC99CC), c(0xFFCC66), c(0xFF9900),
+                intArrayOf(c(0xFF9900), c(0xFFCC99), c(0xCC99CC), c(0x9999FF), c(0xDD7766), c(0xFFCC66)),
+            ),
+            Palette(
+                "Enterprise-E", c(0x6699FF), c(0x99AADD), c(0xDDEEFF), c(0x99CCFF),
+                intArrayOf(c(0x6699FF), c(0x99CCFF), c(0x99AADD), c(0xBBCCEE), c(0xE7A34A), c(0x77BBCC)),
+            ),
+            Palette(
+                "Voyager", c(0x99CCAA), c(0xCC99BB), c(0xFFDD99), c(0xFFCC88),
+                intArrayOf(c(0x99CCAA), c(0xFFCC88), c(0xCC99BB), c(0x88BBCC), c(0xE59866), c(0xBBAADD)),
+            ),
+            Palette(
+                "Red alert", c(0xFF5544), c(0xFF9988), c(0xFFFFFF), c(0xFF7766),
+                intArrayOf(c(0xFF5544), c(0xFF9988), c(0xFFCCC4), c(0xFF7755), c(0xE8E0DD), c(0xEE8877)),
+            ),
+        )
+    }
+}

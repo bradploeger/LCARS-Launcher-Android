@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LCARS Launcher</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_setup">Setup</string>
+    <string name="title_home">Primary access</string>
+    <string name="title_apps">All applications</string>
+    <string name="search_hint">Search apps</string>
+    <string name="empty_home">Press and hold any app under Apps to pin it here.</string>
+    <string name="empty_search">No matching apps</string>
+    <string name="stardate">Stardate %s</string>
+    <string name="power">Power %d%%</string>
+    <string name="power_charging">Power %d%% charging</string>
+    <string name="set_default">Make this my home screen</string>
+    <string name="pin">Pin to home</string>
+    <string name="unpin">Remove from home</string>
+    <string name="move_earlier">Move earlier</string>
+    <string name="move_later">Move later</string>
+    <string name="hide">Hide from app list</string>
+    <string name="unhide">Show in app list</string>
+    <string name="app_info">App info</string>
+    <string name="uninstall">Uninstall</string>
+    <string name="close">Close</string>
+    <string name="color_scheme">Colors: %s</string>
+    <string name="show_hidden">Show hidden apps</string>
+    <string name="stop_showing_hidden">Stop showing hidden apps</string>
+    <string name="android_settings">Android settings</string>
+    <string name="change_home">Change home screen app</string>
+    <string name="launch_failed">Unable to open %s</string>
+    <string name="index_rail">Jump to letter</string>
+</resources>

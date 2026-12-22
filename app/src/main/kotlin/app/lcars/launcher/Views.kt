@@ -1,0 +1,262 @@
+package app.lcars.launcher
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.min
+
+fun View.dp(value: Float): Float = value * resources.displayMetrics.density
+fun View.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+/** Scaled text size in px. Capped, because LCARS blocks have a fixed height. */
+fun View.sp(value: Float): Float =
+    dp(value) * min(resources.configuration.fontScale, 1.3f)
+
+fun lighten(color: Int): Int {
+    fun up(shift: Int) = ((color shr shift and 0xFF) + 255) / 2 shl shift
+    return (0xFF shl 24) or up(16) or up(8) or up(0)
+}
+
+object LcarsFont {
+    private var cached: Typeface? = null
+    fun get(context: Context): Typeface =
+        cached ?: context.resources.getFont(R.font.antonio).also { cached = it }
+}
+
+/**
+ * The swept corner that joins the side column to a horizontal bar.
+ * [top] true: the bar is at the top and the column goes down. False: the reverse.
+ */
+class ElbowView(
+    context: Context,
+    private val top: Boolean,
+    private val columnWidth: Float,
+    private val barHeight: Float,
+) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    var palette: Palette = Palette.ALL[0]
+        set(value) { field = value; invalidate() }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = buildPath(w.toFloat(), h.toFloat())
+
+    private fun elbowEnd(w: Float) = columnWidth + (w - columnWidth) * 0.42f
+
+    private fun buildPath(w: Float, h: Float) {
+        val outer = min(dp(48f), h)
+        val inner = min(dp(24f), h - barHeight)
+        val end = elbowEnd(w)
+        // Drawn as the "bar on top" version, then flipped if needed.
+        path.reset()
+        path.moveTo(0f, h)
+        path.lineTo(0f, outer)
+        path.arcTo(RectF(0f, 0f, 2 * outer, 2 * outer), 180f, 90f)
+        path.lineTo(end, 0f)
+        path.lineTo(end, barHeight)
+        path.lineTo(columnWidth + inner, barHeight)
+        path.arcTo(
+            RectF(columnWidth, barHeight, columnWidth + 2 * inner, barHeight + 2 * inner), 270f, -90f,
+        )
+        path.lineTo(columnWidth, h)
+        path.close()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val gap = dp(5f)
+        if (!top) canvas.scale(1f, -1f, 0f, height / 2f)
+        paint.color = if (top) palette.secondary else palette.primary
+        canvas.drawPath(path, paint)
+        var x = elbowEnd(w) + gap
+        val rest = w - x
+        val colors = intArrayOf(palette.highlight, palette.primary, palette.secondary)
+        val shares = floatArrayOf(0.16f, 0.6f, 0.24f)
+        for (i in shares.indices) {
+            val next = if (i == shares.lastIndex) w else x + rest * shares[i]
+            paint.color = colors[i]
+            canvas.drawRect(x, 0f, next - if (i == shares.lastIndex) 0f else gap, barHeight, paint)
+            x = next
+        }
+    }
+}
+
+/** A solid block with a black label in its lower right corner. */
+class BlockView(context: Context, private val rounded: Boolean = false) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = LcarsFont.get(context)
+        textAlign = Paint.Align.RIGHT
+        color = 0xFF000000.toInt()
+    }
+    var color: Int = 0
+        set(value) { field = value; invalidate() }
+    var label: String = ""
+        set(value) { field = value; invalidate() }
+
+    /** Takes only the space it is given, so it never stretches a wrap_content parent. */
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) = setMeasuredDimension(
+        resolveSize(suggestedMinimumWidth, widthSpec), resolveSize(suggestedMinimumHeight, heightSpec),
+    )
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        paint.color = if (isPressed || isFocused || isSelected) lighten(color) else color
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val r = if (rounded) h / 2 else 0f
+        canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
+        if (label.isEmpty()) return
+        textPaint.textSize = sp(17f)
+        val end = if (rounded) dp(24f) else dp(8f)
+        val text = TextUtils.ellipsize(label.uppercase(), textPaint, w - end * 1.5f, TextUtils.TruncateAt.END)
+        val y = if (rounded) h / 2 - (textPaint.ascent() + textPaint.descent()) / 2 else h - dp(7f)
+        canvas.drawText(text, 0, text.length, w - end, y, textPaint)
+    }
+}
+
+/** One app: a rounded cap, the app's own icon on black, then the label block. */
+class AppButton(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = LcarsFont.get(context)
+        color = 0xFF000000.toInt()
+    }
+    private val path = Path()
+    private var color = 0
+    private var label = ""
+    private var layout: StaticLayout? = null
+    var app: AppEntry? = null
+        private set
+    var icon: Drawable? = null
+        set(value) { field = value; invalidate() }
+
+    fun bind(entry: AppEntry, color: Int, dimmed: Boolean) {
+        app = entry
+        this.color = color
+        label = entry.label
+        contentDescription = entry.label
+        alpha = if (dimmed) 0.45f else 1f
+        layout = null
+        icon = null
+    }
+
+    private val iconSize get() = dp(38f)
+    private val capWidth get() = dp(14f)
+    private val bodyStart get() = capWidth + iconSize + dp(8f)
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) =
+        setMeasuredDimension(MeasureSpec.getSize(widthSpec), dp(54))
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { layout = null }
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        invalidate()
+    }
+
+    private fun textLayout(): StaticLayout = layout ?: run {
+        textPaint.textSize = sp(15f)
+        val space = (width - bodyStart - dp(18f)).toInt().coerceAtLeast(1)
+        // Shrink a little rather than break a long word across lines.
+        val longest = label.split(' ').maxOf { textPaint.measureText(it) }
+        if (longest > space) textPaint.textSize *= (space / longest * 0.98f).coerceAtLeast(0.7f)
+        StaticLayout.Builder.obtain(label, 0, label.length, textPaint, space)
+            .setAlignment(Layout.Alignment.ALIGN_OPPOSITE)
+            .setIncludePad(false)
+            .setLineSpacing(0f, 0.92f)
+            .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+            .also { layout = it }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.color = if (isPressed || isFocused || isSelected) lighten(color) else color
+
+        val r = dp(20f)
+        path.rewind()
+        path.addRoundRect(0f, 0f, capWidth, h, floatArrayOf(capWidth, r, 0f, 0f, 0f, 0f, capWidth, r), Path.Direction.CW)
+        path.addRoundRect(bodyStart, 0f, w, h, floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f), Path.Direction.CW)
+        canvas.drawPath(path, paint)
+
+        icon?.let {
+            val left = (capWidth + dp(4f)).toInt()
+            val topEdge = ((h - iconSize) / 2).toInt()
+            it.setBounds(left, topEdge, left + iconSize.toInt(), topEdge + iconSize.toInt())
+            it.draw(canvas)
+        }
+
+        val text = textLayout()
+        canvas.save()
+        canvas.translate(bodyStart + dp(6f), (h - text.height) / 2)
+        text.draw(canvas)
+        canvas.restore()
+    }
+}
+
+/** The A to Z strip beside the full app list. Tap or drag to jump. */
+class IndexRail(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = LcarsFont.get(context)
+        textAlign = Paint.Align.CENTER
+    }
+    private var active = -1
+    var onLetter: (Char) -> Unit = {}
+    var color: Int = 0
+        set(value) { field = value; invalidate() }
+    var letters: List<Char> = emptyList()
+        set(value) { field = value; active = -1; invalidate() }
+
+    override fun onDraw(canvas: Canvas) {
+        if (letters.isEmpty()) return
+        val cell = height.toFloat() / letters.size
+        textPaint.textSize = min(sp(14f), cell * 0.85f)
+        for ((i, letter) in letters.withIndex()) {
+            if (i == active) {
+                paint.color = color
+                canvas.drawRect(0f, i * cell, width.toFloat(), (i + 1) * cell, paint)
+            }
+            textPaint.color = if (i == active) 0xFF000000.toInt() else color
+            val y = (i + 0.5f) * cell - (textPaint.ascent() + textPaint.descent()) / 2
+            canvas.drawText(letter.toString(), width / 2f, y, textPaint)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (letters.isEmpty()) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                val i = (event.y / height * letters.size).toInt().coerceIn(0, letters.lastIndex)
+                if (i != active) {
+                    active = i
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onLetter(letters[i])
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                active = -1
+                invalidate()
+            }
+        }
+        return true
+    }
+}

@@ -1,0 +1,298 @@
+package app.lcars.launcher
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherActivityInfo
+import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Insets
+import android.graphics.Paint
+import android.graphics.drawable.BitmapDrawable
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.util.LruCache
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.widget.EditText
+import android.widget.GridView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import java.io.File
+import java.time.LocalDate
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-420dpi")
+class LauncherTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val names = listOf(
+        "Phone", "Messages", "Chrome", "Camera", "Gmail", "Calendar", "Maps", "Photos", "Spotify", "Play Store",
+        "Settings", "Calculator", "Clock", "Contacts", "Drive", "Files by Google", "YouTube", "YouTube Music",
+        "Netflix", "Bank of America Mobile Banking", "Weather", "Zoom", "Uber", "Élan", "1Password", "Slack",
+    )
+
+    @Before
+    fun installApps() = names.forEach(::install)
+
+    private fun install(name: String) {
+        val info = ActivityInfo().apply {
+            packageName = "com.example." + name.lowercase().filter { it in 'a'..'z' }
+            this.name = "$packageName.Main"
+            nonLocalizedLabel = name
+            applicationInfo = ApplicationInfo().also { it.packageName = packageName }
+        }
+        // LauncherActivityInfo has no public constructor, and the hidden one changed over time.
+        val user = Process.myUserHandle()
+        val constructor = LauncherActivityInfo::class.java.declaredConstructors
+            .first { it.parameterCount >= 2 }.apply { isAccessible = true }
+        val launcherInfo = if (constructor.parameterCount == 3) {
+            constructor.newInstance(context, info, user)
+        } else {
+            val internal = constructor.parameterTypes[1].declaredConstructors.first { it.parameterCount == 3 }
+                .apply { isAccessible = true }.newInstance(info, null, user)
+            constructor.newInstance(context, internal)
+        } as LauncherActivityInfo
+        shadowOf(context.getSystemService(LauncherApps::class.java)).addActivity(Process.myUserHandle(), launcherInfo)
+    }
+
+    private fun key(name: String) =
+        AppRepository(context).loadApps().first { it.label == name }.key
+
+    private fun start(): ActivityController<LauncherActivity> =
+        Robolectric.buildActivity(LauncherActivity::class.java).setup().also { settle() }
+
+    /** Lets the background app and icon loading finish. */
+    private fun settle() = repeat(8) {
+        Thread.sleep(30)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun <T : View> find(root: View, type: Class<T>, test: (T) -> Boolean = { true }): T? {
+        if (type.isInstance(root) && test(type.cast(root)!!)) return type.cast(root)
+        if (root is ViewGroup) for (i in 0 until root.childCount) find(root.getChildAt(i), type, test)?.let { return it }
+        return null
+    }
+
+    private fun root(c: ActivityController<LauncherActivity>) = c.get().window.decorView
+    private fun grid(c: ActivityController<LauncherActivity>) = find(root(c), GridView::class.java)!!
+    private fun labels(c: ActivityController<LauncherActivity>) =
+        (0 until grid(c).adapter.count).map { (grid(c).adapter.getItem(it) as AppEntry).label }
+
+    private fun press(root: View, label: String) {
+        find(root, BlockView::class.java) { it.label == label }!!.performClick()
+        settle()
+    }
+
+    private fun shot(view: View, name: String) {
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        File("build/screens").apply { mkdirs() }.resolve("$name.png").outputStream()
+            .use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    /** Test apps have no icons, so the screenshots use plain lettered ones. */
+    private fun fakeIcons(c: ActivityController<LauncherActivity>) {
+        val repo = LauncherActivity::class.java.getDeclaredField("repo").apply { isAccessible = true }.get(c.get())
+        @Suppress("UNCHECKED_CAST")
+        val icons = AppRepository::class.java.getDeclaredField("icons").apply { isAccessible = true }
+            .get(repo) as LruCache<String, android.graphics.drawable.Drawable>
+        for (app in AppRepository(context).loadApps()) {
+            val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = Color.HSVToColor(floatArrayOf(Math.floorMod(app.label.hashCode(), 360).toFloat(), 0.7f, 0.75f))
+            Canvas(bitmap).apply {
+                drawCircle(50f, 50f, 48f, paint)
+                paint.color = Color.WHITE
+                paint.textSize = 54f
+                paint.textAlign = Paint.Align.CENTER
+                drawText(app.label.take(1), 50f, 69f, paint)
+            }
+            icons.put(app.key, BitmapDrawable(context.resources, bitmap))
+        }
+        (grid(c).adapter as android.widget.BaseAdapter).notifyDataSetChanged()
+        settle()
+    }
+
+    private fun pinSome() {
+        AppRepository(context).pinned = names.take(11).map(::key)
+    }
+
+    @Test
+    fun allAppsAreSortedWithDigitsLast() {
+        val c = start()
+        press(root(c), "Apps")
+        val shown = labels(c)
+        assertEquals(names.size, shown.size)
+        assertEquals("1Password", shown.last())
+        assertTrue(shown.indexOf("Drive") < shown.indexOf("Élan"))
+        assertTrue(shown.indexOf("Élan") < shown.indexOf("Files by Google"))
+    }
+
+    @Test
+    fun tappingAnAppLaunchesIt() {
+        pinSome()
+        val c = start()
+        grid(c).performItemClick(null, 2, 2)
+        // Robolectric does not record LauncherApps launches, so this only checks that no error is shown.
+        assertEquals(0, org.robolectric.shadows.ShadowToast.shownToastCount())
+    }
+
+    @Test
+    fun searchRanksNameStartsFirstAndIgnoresAccents() {
+        val apps = AppRepository(context).loadApps()
+        assertEquals(listOf("Maps"), search(apps, "map").map { it.label })
+        assertEquals(listOf("Élan"), search(apps, "elan").map { it.label })
+        assertEquals(listOf("YouTube Music"), search(apps, "music").map { it.label })
+        assertEquals("Calculator", search(apps, "c").first().label)
+    }
+
+    @Test
+    fun longPressMenuPinsMovesAndHides() {
+        pinSome()
+        val c = start()
+        fun menu(position: Int): View {
+            grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, position, 0)
+            settle()
+            return ShadowDialog.getLatestDialog().window!!.decorView
+        }
+        press(menu(0), "Move later")
+        assertEquals(listOf("Messages", "Phone"), labels(c).take(2))
+        press(menu(0), "Remove from home")
+        assertEquals("Phone", labels(c).first())
+        press(root(c), "Apps")
+        val first = labels(c).first()
+        press(menu(0), "Hide from app list")
+        assertFalse(first in labels(c))
+        press(root(c), "Setup")
+        press(ShadowDialog.getLatestDialog().window!!.decorView, "Show hidden apps")
+        assertTrue(first in labels(c))
+    }
+
+    @Test
+    fun backAndHomeReturnToTheHomeScreen() {
+        pinSome()
+        val c = start()
+        press(root(c), "Apps")
+        @Suppress("DEPRECATION")
+        c.get().onBackPressed()
+        assertEquals(11, labels(c).size)
+        @Suppress("DEPRECATION")
+        c.get().onBackPressed()
+        assertFalse(c.get().isFinishing)
+        press(root(c), "Search")
+        c.newIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+        settle()
+        assertEquals(11, labels(c).size)
+    }
+
+    @Test
+    fun rotationKeepsTheOpenScreen() {
+        pinSome()
+        val c = start()
+        press(root(c), "Apps")
+        c.recreate()
+        settle()
+        assertEquals(names.size, labels(c).size)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun startsOnAndroid9() {
+        val c = start()
+        press(root(c), "Apps")
+        press(root(c), "Search")
+        c.pause().stop().destroy()
+    }
+
+    @Test
+    fun contentStaysClearOfSystemBarsAndKeyboard() {
+        val content = (start().get().findViewById<ViewGroup>(android.R.id.content)).getChildAt(0)
+        fun apply(bottomType: Int, bottom: Int) = content.dispatchApplyWindowInsets(
+            WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 90, 0, 0))
+                .setInsets(bottomType, Insets.of(0, 0, 0, bottom))
+                .build(),
+        )
+        apply(WindowInsets.Type.navigationBars(), 60)
+        assertEquals(listOf(90, 60), listOf(content.paddingTop, content.paddingBottom))
+        apply(WindowInsets.Type.ime(), 800)
+        assertEquals(listOf(90, 800), listOf(content.paddingTop, content.paddingBottom))
+    }
+
+    @Test
+    fun swipeUpOpensAppsAndSwipeDownReturns() {
+        pinSome()
+        val c = start()
+        fun swipe(from: Float, to: Float) {
+            val begin = SystemClock.uptimeMillis()
+            fun send(action: Int, step: Int) {
+                val y = from + (to - from) * step / 10
+                val event = MotionEvent.obtain(begin, begin + step * 16L, action, 600f, y, 0)
+                c.get().dispatchTouchEvent(event)
+                event.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN, 0)
+            for (step in 1..10) send(MotionEvent.ACTION_MOVE, step)
+            send(MotionEvent.ACTION_UP, 10)
+            settle()
+        }
+        swipe(1900f, 1000f)
+        assertEquals(names.size, labels(c).size)
+        swipe(1000f, 1900f)
+        assertEquals(11, labels(c).size)
+    }
+
+    @Test
+    fun stardateIsYearAndDay() = assertEquals("2026.005", stardate(LocalDate.of(2026, 1, 5)))
+
+    private fun screens(prefix: String) {
+        pinSome()
+        val c = start()
+        fakeIcons(c)
+        shot(root(c), "$prefix-home")
+        press(root(c), "Apps")
+        shot(root(c), "$prefix-apps")
+        press(root(c), "Search")
+        find(root(c), EditText::class.java)!!.setText("ca")
+        settle()
+        shot(root(c), "$prefix-search")
+        press(root(c), "Home")
+        grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, 1, 0)
+        settle()
+        shot(ShadowDialog.getLatestDialog().window!!.decorView, "$prefix-menu")
+        AppRepository(context).paletteIndex = 1
+        val other = start()
+        fakeIcons(other)
+        shot(root(other), "$prefix-home-e")
+    }
+
+    @Test
+    fun screenshotsPhone() = screens("phone")
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp-480dpi")
+    fun screenshotsNarrowPhone() = screens("narrow")
+
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-420dpi")
+    fun screenshotsLandscape() = screens("land")
+}
