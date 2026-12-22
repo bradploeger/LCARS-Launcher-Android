@@ -65,6 +65,7 @@ class LauncherActivity : Activity() {
     private var folderId: String? = null
     private var palette = Palette.ALL[0]
     private var panel: Dialog? = null
+    private var predicted: List<String> = emptyList()
 
     private lateinit var root: LinearLayout
     private lateinit var topElbow: ElbowView
@@ -87,6 +88,12 @@ class LauncherActivity : Activity() {
     private lateinit var empty: TextView
     private lateinit var grid: GridView
     private lateinit var rail: IndexRail
+    private lateinit var predictions: LinearLayout
+    private lateinit var predictedLine: BlockView
+    private lateinit var predictedTitle: TextView
+    private lateinit var learning: TextView
+    private lateinit var predictedRows: LinearLayout
+    private val predictedButtons = mutableListOf<AppButton>()
     private val adapter = AppAdapter()
 
     // ---- Lifecycle ----
@@ -116,6 +123,8 @@ class LauncherActivity : Activity() {
         // Battery status is sticky, so this delivers the current level at once.
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         updateClock()
+        // Only on coming back, never while the screen is in use, so a button can't change under a finger.
+        updatePredictions()
     }
 
     override fun onResume() {
@@ -296,6 +305,7 @@ class LauncherActivity : Activity() {
             addView(defaultPrompt, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
             addView(done, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
             addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(buildPredictions(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         val lower = FrameLayout(this).apply {
             addView(bottomElbow, FrameLayout.LayoutParams(MATCH_PARENT, dp(68), Gravity.TOP))
@@ -311,6 +321,43 @@ class LauncherActivity : Activity() {
         keyboard = KeyboardView(this).apply { onKey = ::onKey }
         frame.addView(keyboard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
         return frame
+    }
+
+    /** The predicted apps, at the bottom of the home screen so that the pinned ones stay where they are. */
+    private fun buildPredictions(): View {
+        predictedLine = BlockView(this)
+        predictedTitle = text(17f).apply { setText(R.string.predicted) }
+        learning = text(16f).apply { maxLines = 3; setText(R.string.learning) }
+        predictedRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val columns = if (resources.configuration.screenWidthDp >= 600) PREDICTED else PREDICTED / 2
+        repeat(PREDICTED / columns) {
+            val row = LinearLayout(this)
+            repeat(columns) { column ->
+                val button = AppButton(this)
+                button.asButton("") { button.app?.let { launch(it) } }
+                button.setOnLongClickListener {
+                    button.app?.let { openAppMenu(it, fromPrediction = true) }
+                    true
+                }
+                predictedButtons += button
+                row.addView(button, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    if (column > 0) marginStart = row.dp(8)
+                })
+            }
+            predictedRows.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = row.dp(8) })
+        }
+        predictions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, 0)
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(predictedLine, LinearLayout.LayoutParams(0, dp(8), 1f).apply { marginEnd = dp(8) })
+                addView(predictedTitle)
+            })
+            addView(learning, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(predictedRows)
+        }
+        return predictions
     }
 
     private fun text(size: Float) = TextView(this).apply {
@@ -362,11 +409,13 @@ class LauncherActivity : Activity() {
         done.color = palette.highlight
         defaultPrompt.color = palette.highlight
         rail.color = palette.text
-        for (t in listOf(clock, title)) t.setTextColor(palette.text)
-        for (t in listOf(date, stardate, empty)) t.setTextColor(palette.secondary)
+        predictedLine.color = palette.secondary
+        for (t in listOf(clock, title, predictedTitle)) t.setTextColor(palette.text)
+        for (t in listOf(date, stardate, empty, learning)) t.setTextColor(palette.secondary)
         search.setTextColor(palette.text)
         search.setHintTextColor(palette.secondary)
         colorNav()
+        showPredictions()
         adapter.notifyDataSetChanged()
     }
 
@@ -492,6 +541,7 @@ class LauncherActivity : Activity() {
         if (searching) search.requestFocus()
         done.visibility = if (next == Screen.CHOOSE) View.VISIBLE else View.GONE
         colorNav()
+        if (next == Screen.HOME) updatePredictions()
         refresh()
         grid.setSelection(0)
     }
@@ -504,6 +554,7 @@ class LauncherActivity : Activity() {
                 if (isDestroyed) return@post
                 apps = fresh
                 loaded = true
+                updatePredictions()
                 refresh()
             }
         }
@@ -546,7 +597,57 @@ class LauncherActivity : Activity() {
                 else -> R.string.empty_search
             },
         )
+        showPredictions()
         adapter.notifyDataSetChanged()
+    }
+
+    // ---- Predictions ----
+
+    /** Works out which apps are likely now. One that is still likely keeps its place. */
+    private fun updatePredictions() {
+        val hidden = repo.hidden
+        val never = repo.unpredicted
+        val candidates = apps.map { it.key }.filterTo(mutableSetOf()) { it !in hidden && it !in never }
+        val likely = predict(repo.usage.all().filterKeys { it in candidates }, LocalDateTime.now(), PREDICTED)
+        predicted = keepPlaces(predicted, likely)
+        showPredictions()
+    }
+
+    private fun showPredictions() {
+        predictions.visibility = if (screen == Screen.HOME && loaded && repo.predicting) View.VISIBLE else View.GONE
+        val byKey = apps.associateBy { it.key }
+        val entries = predicted.mapNotNull { byKey[it] }
+        learning.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+        predictedRows.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
+        predictedButtons.forEachIndexed { i, button ->
+            val app = entries.getOrNull(i)
+            button.visibility = if (app == null) View.INVISIBLE else View.VISIBLE
+            if (app == null) return@forEachIndexed
+            bindApp(button, app, dimmed = false)
+            button.contentDescription = getString(R.string.predicted_app, app.label)
+        }
+    }
+
+    private fun openPredictionSetup() {
+        val on = repo.predicting
+        openPanel(
+            getString(R.string.predictions),
+            listOf(
+                getString(if (on) R.string.predictions_off else R.string.predictions_on) to {
+                    repo.predicting = !on
+                    updatePredictions()
+                },
+                getString(R.string.forget_usage) to {
+                    openPanel(
+                        getString(R.string.forget_usage_title),
+                        listOf(getString(R.string.forget_usage_confirm) to {
+                            repo.usage.forgetAll()
+                            updatePredictions()
+                        }),
+                    )
+                },
+            ),
+        )
     }
 
     // ---- Search keyboard ----
@@ -625,7 +726,10 @@ class LauncherActivity : Activity() {
         })
     }
 
-    private fun launch(app: AppEntry) = attempt(app) { repo.launch(app) }
+    private fun launch(app: AppEntry) = attempt(app) {
+        repo.launch(app)
+        if (repo.predicting && app.key !in repo.unpredicted) repo.usage.record(app.key, LocalDateTime.now())
+    }
 
     /** An app can be removed or suspended between drawing it and tapping it. */
     private fun attempt(app: AppEntry, action: () -> Unit) {
@@ -636,7 +740,7 @@ class LauncherActivity : Activity() {
         }
     }
 
-    private fun openAppMenu(app: AppEntry) {
+    private fun openAppMenu(app: AppEntry, fromPrediction: Boolean = false) {
         val items = mutableListOf<Pair<String, () -> Unit>>()
         val pinned = repo.pinned
         val folder = if (screen == Screen.FOLDER) openFolder() else null
@@ -657,7 +761,7 @@ class LauncherActivity : Activity() {
             items += getString(R.string.add_to_folder) to { openAddToFolder(app) }
         }
         if (app.key in pinned) {
-            if (screen == Screen.HOME) {
+            if (screen == Screen.HOME && !fromPrediction) {
                 val order = shown.map { it.key }
                 val i = order.indexOf(app.key)
                 if (i > 0) items += getString(R.string.move_earlier) to { repo.pinned = moved(pinned, app.key, -1, order); refresh() }
@@ -677,6 +781,15 @@ class LauncherActivity : Activity() {
                 getString(R.string.hide) to { repo.hidden = hidden + app.key; refresh() }
             }
         }
+        if (app.key in repo.unpredicted) {
+            items += getString(R.string.predict_app) to { repo.unpredicted -= app.key }
+        } else if (fromPrediction) {
+            items += getString(R.string.unpredict_app) to {
+                repo.unpredicted += app.key
+                repo.usage.forget(app.key)
+                updatePredictions()
+            }
+        }
         items += getString(R.string.app_info) to { attempt(app) { repo.showInfo(app) } }
         if (!app.isSystem) {
             items += getString(R.string.uninstall) to { attempt(app) { startActivity(repo.uninstallIntent(app)) } }
@@ -691,6 +804,7 @@ class LauncherActivity : Activity() {
             getString(R.string.nav_setup),
             listOf(
                 getString(R.string.color_scheme, palette.name) to { openColors() },
+                getString(R.string.predictions) to { openPredictionSetup() },
                 hiddenLabel to { showHidden = !showHidden; show(Screen.APPS) },
                 home to { openHomeSettings() },
                 getString(R.string.android_settings) to { startActivity(Intent(Settings.ACTION_SETTINGS)) },
@@ -843,20 +957,28 @@ class LauncherActivity : Activity() {
             val choosing = screen == Screen.CHOOSE
             val chosen = choosing && app.key in openFolder()?.apps.orEmpty()
             val dimmed = if (choosing) !chosen else app.key in repo.hidden
-            view.bind(app, palette.colorFor(app.component.packageName), dimmed)
+            bindApp(view, app, dimmed)
             if (choosing) {
                 view.contentDescription =
                     getString(if (chosen) R.string.in_folder else R.string.not_in_folder, app.label)
             }
-            view.icon = repo.cachedIcon(app)
-            if (view.icon == null) {
-                val size = view.dp(38)
-                iconWorker.execute {
-                    val icon = runCatching { repo.loadIcon(app, size) }.getOrNull() ?: return@execute
-                    main.post { if (view.app === app) view.icon = icon }
-                }
-            }
             return view
         }
+    }
+
+    private fun bindApp(view: AppButton, app: AppEntry, dimmed: Boolean) {
+        view.bind(app, palette.colorFor(app.component.packageName), dimmed)
+        view.icon = repo.cachedIcon(app)
+        if (view.icon != null) return
+        val size = view.dp(38)
+        iconWorker.execute {
+            val icon = runCatching { repo.loadIcon(app, size) }.getOrNull() ?: return@execute
+            main.post { if (view.app === app) view.icon = icon }
+        }
+    }
+
+    private companion object {
+        /** How many apps the home screen predicts. */
+        const val PREDICTED = 4
     }
 }

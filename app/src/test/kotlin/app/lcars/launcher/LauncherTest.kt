@@ -542,6 +542,134 @@ class LauncherTest {
         }
     }
 
+    private fun minutes(vararg times: LocalDateTime) = times.map(::localMinutes)
+
+    @Test
+    fun predictionsFollowTheTimeOfDayAndTheDay() {
+        // Monday, December 21, 2026.
+        val monday = LocalDateTime.of(2026, 12, 21, 0, 0)
+        fun at(day: Long, hour: Long) = monday.plusDays(day).plusHours(hour)
+        val history = mapOf(
+            "news" to (-14L..-1L).map { localMinutes(at(it, 7)) },
+            "video" to (-14L..-1L).map { localMinutes(at(it, 21)) },
+            "work" to (-14L..-1L).filter { at(it, 0).dayOfWeek.value <= 5 }.map { localMinutes(at(it, 10)) },
+            "golf" to minutes(at(-9, 10), at(-8, 10), at(-2, 10), at(-1, 10)),
+        )
+        fun first(day: Long, hour: Long) = predict(history, at(day, hour), 1).single()
+        assertEquals("news", first(0, 7))
+        assertEquals("video", first(0, 21))
+        assertEquals("work", first(0, 10))
+        assertEquals("golf", first(5, 10))
+        // 11:30 PM and half past midnight are close together.
+        val late = mapOf("a" to minutes(at(-1, 12), at(-1, 13)), "z" to minutes(at(-1, 23).plusMinutes(30)))
+        assertEquals("z", predict(late, at(0, 0).plusMinutes(30), 1).single())
+    }
+
+    @Test
+    fun newHabitsReplaceOldOnes() {
+        val now = LocalDateTime.of(2026, 12, 21, 8, 0)
+        val history = mapOf(
+            "old" to (60L..80L).map { localMinutes(now.minusDays(it)) },
+            "new" to (1L..5L).map { localMinutes(now.minusDays(it)) },
+        )
+        assertEquals(listOf("new", "old"), predict(history, now, 4))
+    }
+
+    @Test
+    fun likelyAppsKeepTheirPlaces() {
+        assertEquals(listOf("a", "x", "c", "d"), keepPlaces(listOf("a", "b", "c", "d"), listOf("d", "x", "c", "a")))
+        assertEquals(listOf("a", "b"), keepPlaces(emptyList(), listOf("a", "b")))
+        assertEquals(listOf("a", "d"), keepPlaces(listOf("a", "b", "c", "d"), listOf("d", "a")))
+        assertEquals(listOf("a", "b", "c"), keepPlaces(listOf("a"), listOf("c", "b", "a")).sorted())
+    }
+
+    @Test
+    fun historyMergesQuickReopensAndForgetsOldOnes() {
+        val usage = UsageHistory(context)
+        val now = LocalDateTime.of(2026, 12, 21, 8, 0)
+        usage.record("old", now.minusDays(91))
+        usage.record("a", now)
+        usage.record("a", now.plusMinutes(2))
+        usage.record("a", now.plusMinutes(9))
+        assertEquals(mapOf("a" to minutes(now, now.plusMinutes(9))), usage.all())
+    }
+
+    private fun predictedLabels(c: ActivityController<LauncherActivity>): List<String> {
+        val found = mutableListOf<String>()
+        fun walk(v: View) {
+            if (v is GridView || v.visibility != View.VISIBLE) return
+            if (v is AppButton) found += v.app!!.label
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(root(c))
+        return found
+    }
+
+    private fun predictedButton(c: ActivityController<LauncherActivity>, label: String) =
+        find(root(c), AppButton::class.java) { it.contentDescription == "$label, predicted" }!!
+
+    @Test
+    fun openedAppsArePredictedOnReturn() {
+        pinSome()
+        val c = start()
+        assertEquals(emptyList<String>(), predictedLabels(c))
+        press(root(c), "Apps")
+        grid(c).performItemClick(null, labels(c).indexOf("Weather"), 0)
+        press(root(c), "Home")
+        assertEquals(listOf("Weather"), predictedLabels(c))
+        press(root(c), "Apps")
+        assertEquals(emptyList<String>(), predictedLabels(c))
+        press(root(c), "Home")
+        // A menu on a prediction can turn it off for good, and the full list can turn it back on.
+        predictedButton(c, "Weather").performLongClick()
+        settle()
+        press(dialog(), "Never predict this app")
+        assertEquals(emptyList<String>(), predictedLabels(c))
+        assertTrue(UsageHistory(context).all().isEmpty())
+        press(root(c), "Apps")
+        val weather = labels(c).indexOf("Weather")
+        grid(c).performItemClick(null, weather, 0)
+        assertTrue(UsageHistory(context).all().isEmpty())
+        grid(c).onItemLongClickListener!!.onItemLongClick(grid(c), null, weather, 0)
+        settle()
+        press(dialog(), "Predict this app")
+        grid(c).performItemClick(null, weather, 0)
+        press(root(c), "Home")
+        predictedButton(c, "Weather").performClick()
+        assertEquals(listOf("Weather"), predictedLabels(c))
+    }
+
+    @Test
+    fun predictionsCanBeTurnedOffAndErased() {
+        pinSome()
+        UsageHistory(context).record(key("Zoom"), LocalDateTime.now())
+        val c = start()
+        assertEquals(listOf("Zoom"), predictedLabels(c))
+        press(root(c), "Setup")
+        press(dialog(), "Predictions")
+        press(dialog(), "Turn predictions off")
+        assertEquals(emptyList<String>(), predictedLabels(c))
+        grid(c).performItemClick(null, 0, 0)
+        assertEquals(setOf(key("Zoom")), UsageHistory(context).all().keys)
+        press(root(c), "Setup")
+        press(dialog(), "Predictions")
+        press(dialog(), "Turn predictions on")
+        assertEquals(listOf("Zoom"), predictedLabels(c))
+        press(root(c), "Setup")
+        press(dialog(), "Predictions")
+        press(dialog(), "Erase what it learned")
+        press(dialog(), "Erase and start over")
+        assertEquals(emptyList<String>(), predictedLabels(c))
+        assertTrue(UsageHistory(context).all().isEmpty())
+    }
+
+    @Test
+    fun hiddenAppsAreNotPredicted() {
+        UsageHistory(context).record(key("Zoom"), LocalDateTime.now())
+        AppRepository(context).hidden = setOf(key("Zoom"))
+        assertEquals(emptyList<String>(), predictedLabels(start()))
+    }
+
     @Test
     fun stardateCountsAThousandAYear() {
         assertEquals("41000.0", stardate(LocalDateTime.of(1987, 1, 1, 0, 0)))
@@ -565,6 +693,11 @@ class LauncherTest {
         setBattery(100, charging = true)
         shot(root(c), "$prefix-home-full")
         setBattery(73, charging = false)
+        shot(root(c), "$prefix-home-learning")
+        for (name in listOf("Weather", "Spotify", "Slack", "YouTube Music")) {
+            UsageHistory(context).record(key(name), LocalDateTime.now())
+        }
+        press(root(c), "Home")
         shot(root(c), "$prefix-home")
         press(root(c), "Apps")
         shot(root(c), "$prefix-apps")

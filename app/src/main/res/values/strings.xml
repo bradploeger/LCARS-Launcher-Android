@@ -53,5 +53,16 @@
     <string name="key_clear">CLEAR</string>
     <string name="key_delete">DEL</string>
     <string name="key_open">OPEN</string>
+    <string name="predicted">Predicted</string>
+    <string name="predicted_app">%s, predicted</string>
+    <string name="learning">Open apps as usual. The ones you are likely to want next show up here.</string>
+    <string name="predict_app">Predict this app</string>
+    <string name="unpredict_app">Never predict this app</string>
+    <string name="predictions">Predictions</string>
+    <string name="predictions_on">Turn predictions on</string>
+    <string name="predictions_off">Turn predictions off</string>
+    <string name="forget_usage">Erase what it learned</string>
+    <string name="forget_usage_title">Erase it all?</string>
+    <string name="forget_usage_confirm">Erase and start over</string>
     <string name="index_rail">Jump to letter</string>
 </resources>
