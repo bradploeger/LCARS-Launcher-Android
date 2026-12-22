@@ -11,8 +11,8 @@ android {
         applicationId = "app.lcars.launcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
 
     // Keep the same debug.keystore for every build, so a new version installs over the old one.

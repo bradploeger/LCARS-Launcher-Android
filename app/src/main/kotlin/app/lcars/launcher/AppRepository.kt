@@ -73,6 +73,18 @@ class AppRepository(private val context: Context) {
         get() = prefs.getInt("palette", 0).coerceIn(Palette.ALL.indices)
         set(value) = prefs.edit().putInt("palette", value).apply()
 
+    val usage = UsageHistory(context)
+
+    /** Whether the home screen predicts apps. While off, nothing is recorded either. */
+    var predicting: Boolean
+        get() = prefs.getBoolean("predicting", true)
+        set(value) = prefs.edit().putBoolean("predicting", value).apply()
+
+    /** Apps the user asked never to see predicted. */
+    var unpredicted: Set<String>
+        get() = prefs.getStringSet("unpredicted", emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet("unpredicted", value).apply()
+
     var folders: List<Folder>
         get() = foldersFromJson(prefs.getString("folders", null) ?: "[]")
         set(value) = prefs.edit().putString("folders", foldersToJson(value)).apply()
