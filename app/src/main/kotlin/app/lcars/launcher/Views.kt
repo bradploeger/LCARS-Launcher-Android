@@ -192,6 +192,13 @@ class BlockView(context: Context, private val rounded: Boolean = false) : View(c
     var label: String = ""
         set(value) { field = value; invalidate() }
 
+    /** Makes the block as wide as its label. */
+    fun fitLabel() {
+        textPaint.textSize = sp(17f)
+        // The same room at the end as onDraw leaves, so the label is never shrunk.
+        minimumWidth = (textPaint.measureText(label.uppercase()) + dp(8f) * 1.5f + 1).toInt().coerceIn(dp(48), dp(180))
+    }
+
     /** Takes only the space it is given, so it never stretches a wrap_content parent. */
     override fun onMeasure(widthSpec: Int, heightSpec: Int) = setMeasuredDimension(
         resolveSize(suggestedMinimumWidth, widthSpec), resolveSize(suggestedMinimumHeight, heightSpec),

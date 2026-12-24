@@ -3,5 +3,6 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="usage.xml" />
+        <exclude domain="sharedpref" path="files.xml" />
     </cloud-backup>
 </data-extraction-rules>

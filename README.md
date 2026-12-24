@@ -33,6 +33,8 @@ with your computer's own debug key, and a phone that has the other version must 
 - `Predictions.kt` learns when apps are opened and picks the likely ones for the home screen
 - `Folder.kt` folders in the side column
 - `KeyboardView.kt` the keyboard for app search; `SearchBox.kt` the field that completes app names
+- `FileScreen.kt` the file explorer; `FileStore.kt` reads, copies, moves and deletes; `FileRow.kt` draws a file;
+  `FileProvider.kt` hands one file, read-only, to the app that opens it
 - `Palette.kt` color schemes; add one to `Palette.ALL` and it shows up under Setup
 - `Logic.kt` stardate and search
 
