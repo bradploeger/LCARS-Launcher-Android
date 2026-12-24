@@ -48,10 +48,10 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 class LauncherActivity : Activity() {
-    private enum class Screen { HOME, APPS, SEARCH, FOLDER, CHOOSE }
+    private enum class Screen { HOME, APPS, SEARCH, FOLDER, CHOOSE, FILES }
 
     /** A button on a [Panel]. One that [stays] leaves its panel open, or opens another on top of it. */
-    private class Item(
+    internal class Item(
         val label: String,
         val stays: Boolean = false,
         val color: Int? = null,
@@ -63,7 +63,7 @@ class LauncherActivity : Activity() {
      * Controls shown in the main display in place of the apps. [items] is asked again after each
      * press, so that labels follow what changed. [origin] is the control that opened it, if it has one.
      */
-    private class Panel(
+    internal class Panel(
         val heading: () -> String,
         val notes: List<String> = emptyList(),
         val input: EditText? = null,
@@ -73,9 +73,9 @@ class LauncherActivity : Activity() {
 
     private lateinit var repo: AppRepository
     private lateinit var launcherApps: LauncherApps
-    private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
-    private val iconWorker = Executors.newFixedThreadPool(2)
+    internal val main = Handler(Looper.getMainLooper())
+    internal val worker = Executors.newSingleThreadExecutor()
+    internal val iconWorker = Executors.newFixedThreadPool(2)
 
     private var apps: List<AppEntry> = emptyList()
     private var loaded = false
@@ -83,7 +83,8 @@ class LauncherActivity : Activity() {
     private var screen = Screen.HOME
     private var showHidden = false
     private var folderId: String? = null
-    private var palette = Palette.ALL[0]
+    internal var palette = Palette.ALL[0]
+        private set
     /** Open panels. The last is on display, and closing it returns to the one before. */
     private val panels = mutableListOf<Panel>()
     private var isHomeApp = true
@@ -96,6 +97,7 @@ class LauncherActivity : Activity() {
     private lateinit var folderList: LinearLayout
     private lateinit var done: BlockView
     private lateinit var navHome: BlockView
+    private lateinit var navFiles: BlockView
     private lateinit var navApps: BlockView
     private lateinit var navSearch: BlockView
     private lateinit var navSetup: BlockView
@@ -111,6 +113,7 @@ class LauncherActivity : Activity() {
     private lateinit var grid: GridView
     private lateinit var rail: IndexRail
     private lateinit var list: View
+    private lateinit var files: FileScreen
     private lateinit var panelView: ScrollView
     private lateinit var predictions: LinearLayout
     private lateinit var predictedLine: BlockView
@@ -131,8 +134,10 @@ class LauncherActivity : Activity() {
         setContentView(root)
         applyInsets()
         applyPalette()
+        FileJobs.listener = fileJobListener
         folderId = savedInstanceState?.getString("folder")
         show(savedInstanceState?.getString("screen")?.let { Screen.valueOf(it) } ?: Screen.HOME)
+        if (screen == Screen.FILES) files.restore(savedInstanceState!!)
         launcherApps.registerCallback(packageCallback, main)
         reload()
     }
@@ -154,6 +159,8 @@ class LauncherActivity : Activity() {
     override fun onResume() {
         super.onResume()
         isHomeApp = isDefaultHome()
+        // Files can change, and access can be given, while another app is in front.
+        if (screen == Screen.FILES) files.reload()
         arrange()
     }
 
@@ -165,6 +172,8 @@ class LauncherActivity : Activity() {
 
     override fun onDestroy() {
         launcherApps.unregisterCallback(packageCallback)
+        // After turning the phone, the new screen is already listening.
+        if (FileJobs.listener === fileJobListener) FileJobs.listener = null
         worker.shutdown()
         iconWorker.shutdown()
         super.onDestroy()
@@ -174,7 +183,11 @@ class LauncherActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putString("screen", screen.name)
         outState.putString("folder", folderId)
+        if (screen == Screen.FILES) files.save(outState)
     }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) =
+        files.accessAnswered()
 
     /** The Home button or gesture, pressed while the launcher is already open. */
     override fun onNewIntent(intent: Intent) {
@@ -183,10 +196,15 @@ class LauncherActivity : Activity() {
         grid.smoothScrollToPosition(0)
     }
 
-    /** Back closes the open panel, or goes from choosing apps to the folder, then home. It does nothing on the home screen. */
+    /** Back closes the open panel, or goes up a folder, or from choosing apps to the folder, then home. It does nothing on the home screen. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (panels.isNotEmpty()) closePanel() else if (screen == Screen.CHOOSE) show(Screen.FOLDER) else if (screen != Screen.HOME) show(Screen.HOME)
+        when {
+            panels.isNotEmpty() -> closePanel()
+            screen == Screen.FILES && files.back() -> Unit
+            screen == Screen.CHOOSE -> show(Screen.FOLDER)
+            screen != Screen.HOME -> show(Screen.HOME)
+        }
     }
 
     // ---- Layout ----
@@ -254,13 +272,16 @@ class LauncherActivity : Activity() {
         }
         navHome = nav(R.string.nav_home) { show(Screen.HOME) }
         navApps = nav(R.string.nav_apps) { show(Screen.APPS) }
+        navFiles = nav(R.string.nav_files) { show(Screen.FILES) }
         navSearch = nav(R.string.nav_search) { show(Screen.SEARCH) }
         navSetup = nav(R.string.nav_setup) { openSetup() }
         val side = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(folderScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            for (button in listOf(navSearch, navSetup, navApps, navHome)) {
-                addView(button, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = gap })
+            // A phone on its side has less height for the same five controls.
+            val height = dp(if (resources.configuration.screenHeightDp < 480) 44 else 56)
+            for (button in listOf(navSearch, navSetup, navFiles, navApps, navHome)) {
+                addView(button, LinearLayout.LayoutParams(MATCH_PARENT, height).apply { topMargin = gap })
             }
         }
 
@@ -339,6 +360,8 @@ class LauncherActivity : Activity() {
             addView(defaultPrompt, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
             addView(done, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
             addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            files = FileScreen(this@LauncherActivity)
+            addView(files.view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(buildPredictions(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             panelView = ScrollView(context).apply { isVerticalScrollBarEnabled = false }
             addView(panelView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -396,7 +419,7 @@ class LauncherActivity : Activity() {
         return predictions
     }
 
-    private fun text(size: Float) = TextView(this).apply {
+    internal fun text(size: Float) = TextView(this).apply {
         typeface = LcarsFont.get(context)
         setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, sp(size))
         includeFontPadding = false
@@ -405,7 +428,7 @@ class LauncherActivity : Activity() {
         ellipsize = TextUtils.TruncateAt.END
     }
 
-    private fun View.asButton(description: String, action: () -> Unit) {
+    internal fun View.asButton(description: String, action: () -> Unit) {
         contentDescription = description
         isClickable = true
         isFocusable = true
@@ -453,6 +476,7 @@ class LauncherActivity : Activity() {
         colorNav()
         showPredictions()
         showPanel()
+        if (screen == Screen.FILES) files.paletteChanged()
         adapter.notifyDataSetChanged()
     }
 
@@ -463,6 +487,7 @@ class LauncherActivity : Activity() {
         val current = if (origin == null) screen else null
         navSearch.color = shade(current == Screen.SEARCH, palette.secondary)
         navSetup.color = shade(origin === navSetup, palette.buttons[4])
+        navFiles.color = shade(current == Screen.FILES, palette.highlight)
         navApps.color = shade(current == Screen.APPS, palette.buttons[3])
         navHome.color = shade(current == Screen.HOME, palette.primary)
         addFolder.color = palette.primary
@@ -584,6 +609,7 @@ class LauncherActivity : Activity() {
         colorNav()
         refresh()
         if (next == Screen.SEARCH) search.requestFocus()
+        if (next == Screen.FILES) files.start()
         grid.setSelection(0)
     }
 
@@ -592,7 +618,7 @@ class LauncherActivity : Activity() {
     }
 
     /** Shows the parts that belong to the current screen, or to the panel in front of it. */
-    private fun arrange() {
+    internal fun arrange() {
         fun View.showIf(visible: Boolean) { visibility = if (visible) View.VISIBLE else View.GONE }
         val panel = panels.lastOrNull()
         val current = if (panel == null) screen else null
@@ -601,6 +627,8 @@ class LauncherActivity : Activity() {
         // The clock makes room for the results while searching, and always on a phone on its side.
         upper.showIf(!searching && !short)
         for (button in listOf(navSetup, navApps)) button.showIf(!searching || !short)
+        // With the keyboard open, a small phone has no room for a fifth control.
+        navFiles.showIf(!searching || resources.configuration.screenHeightDp >= 740)
         keyboard.showIf(searching && !search.showSoftInputOnFocus)
         search.showIf(searching)
         title.showIf(!searching)
@@ -608,11 +636,13 @@ class LauncherActivity : Activity() {
             Screen.HOME -> getString(R.string.title_home)
             Screen.FOLDER -> openFolder()?.name
             Screen.CHOOSE -> getString(R.string.title_choose, openFolder()?.name)
+            Screen.FILES -> files.title
             else -> getString(R.string.title_apps)
         }
         done.showIf(current == Screen.CHOOSE)
         defaultPrompt.showIf(panel == null && !isHomeApp)
-        list.showIf(panel == null)
+        list.showIf(panel == null && screen != Screen.FILES)
+        files.view.showIf(current == Screen.FILES)
         panelView.showIf(panel != null)
         rail.showIf(current == Screen.APPS || current == Screen.CHOOSE)
         empty.showIf(loaded && shown.isEmpty())
@@ -650,6 +680,7 @@ class LauncherActivity : Activity() {
                 val byKey = apps.associateBy { it.key }
                 openFolder()?.apps.orEmpty().mapNotNull { byKey[it] }
             }
+            Screen.FILES -> emptyList()
             Screen.SEARCH -> search(listed, search.text.toString())
         }
         search.completion = if (screen == Screen.SEARCH) completionOf(shown.firstOrNull(), search.text.toString()) else ""
@@ -925,19 +956,23 @@ class LauncherActivity : Activity() {
         }
     }
 
-    private fun askName(heading: String, current: String, onName: (String) -> Unit) {
+    /** Asks for a name in the main display. The cursor starts after the first [cursor] letters. */
+    internal fun askName(
+        heading: String, current: String, hint: Int = R.string.folder_name_hint, limit: Int = 24,
+        cursor: Int = current.length, onName: (String) -> Unit,
+    ) {
         val input = EditText(this).apply {
             typeface = LcarsFont.get(context)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, sp(24f))
             setText(current)
-            setSelection(current.length)
-            setHint(R.string.folder_name_hint)
+            setHint(hint)
             setTextColor(palette.text)
             setHintTextColor(palette.secondary)
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            filters = arrayOf(android.text.InputFilter.LengthFilter(24))
+            filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
+            setSelection(cursor.coerceAtMost(text.length))
         }
         fun save() {
             val name = input.text.toString().trim()
@@ -955,7 +990,7 @@ class LauncherActivity : Activity() {
 
     // ---- Panels ----
 
-    private fun openPanel(panel: Panel) {
+    internal fun openPanel(panel: Panel) {
         panels += panel
         panelsChanged()
     }
@@ -1070,6 +1105,8 @@ class LauncherActivity : Activity() {
                 getString(if (charging) R.string.power_charging else R.string.power, percent)
         }
     }
+
+    private val fileJobListener: (String?) -> Unit = { files.jobChanged(it) }
 
     private val packageCallback = object : LauncherApps.Callback() {
         private fun changed() {

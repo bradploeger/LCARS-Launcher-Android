@@ -2,4 +2,5 @@
 <!-- Android 11 and older. What the launcher learned about its user is left out of backups. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="usage.xml" />
+    <exclude domain="sharedpref" path="files.xml" />
 </full-backup-content>

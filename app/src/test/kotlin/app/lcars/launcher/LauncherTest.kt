@@ -23,6 +23,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.EditText
 import android.widget.GridView
+import android.widget.ListView
 import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,9 +42,21 @@ import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.time.LocalDateTime
 
+/** Robolectric cannot answer whether the app has access to all files, so tests decide it here. */
+@org.robolectric.annotation.Implements(android.os.Environment::class)
+class FileAccessShadow : org.robolectric.shadows.ShadowEnvironment() {
+    companion object {
+        var allowed = false
+
+        @JvmStatic
+        @org.robolectric.annotation.Implementation
+        fun isExternalStorageManager(): Boolean = allowed
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w411dp-h891dp-420dpi")
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-420dpi", shadows = [FileAccessShadow::class])
 class LauncherTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val names = listOf(
@@ -720,7 +733,7 @@ class LauncherTest {
             MotionEvent.obtain(now, now, action, 90f, 50f, 0).also { root(c).dispatchTouchEvent(it); it.recycle() }
         }
         settle()
-        for (words in listOf("0.7", "manifesto", "CBS Studios", "Okuda", "warranty")) {
+        for (words in listOf("0.8", "manifesto", "CBS Studios", "Okuda", "warranty")) {
             assertTrue(words, texts().any { words in it })
         }
         shot(root(c), "phone-about")
@@ -747,6 +760,323 @@ class LauncherTest {
         val year = LocalDateTime.now().year.toString()
         assertTrue(find(root(start()), TextView::class.java) { year in it.text } != null)
     }
+
+    // ---- Files ----
+
+    private val phone: File get() = android.os.Environment.getExternalStorageDirectory()
+
+    private fun file(path: String, size: Int = 10, day: Int = 1) = File(phone, path).apply {
+        parentFile!!.mkdirs()
+        writeBytes(ByteArray(size))
+        setLastModified(LocalDateTime.of(2026, 12, day, 12, 0).toInstant(java.time.ZoneOffset.UTC).toEpochMilli())
+    }
+
+    private fun addVolume(id: String, folder: File, name: String, primary: Boolean) =
+        shadowOf(context.getSystemService(android.os.storage.StorageManager::class.java)).addStorageVolume(
+            org.robolectric.shadows.StorageVolumeBuilder(id, folder, name, Process.myUserHandle(), "mounted")
+                .setIsPrimary(primary).build(),
+        )
+
+    private fun allowFiles(allowed: Boolean) { FileAccessShadow.allowed = allowed }
+
+    private fun someFiles() {
+        allowFiles(true)
+        val mimes = shadowOf(android.webkit.MimeTypeMap.getSingleton())
+        for ((extension, type) in mapOf(
+            "jpg" to "image/jpeg", "mp4" to "video/mp4", "mp3" to "audio/mpeg", "pdf" to "application/pdf",
+            "zip" to "application/zip", "txt" to "text/plain",
+        )) mimes.addExtensionMimeTypeMapping(extension, type)
+        file("Download/ship plans.pdf", 2_400_000, 20)
+        file("Download/away mission recording from the captain's log, part two.mp3", 5_100_000, 12)
+        file("Download/tricorder.zip", 310_000, 3)
+        file("Download/notes.txt", 900, 22)
+        file("Download/.secret", 5, 2)
+        file("Download/Receipts/coffee.pdf", 45_000, 5)
+        file("Download/Receipts/tea.pdf", 45_000, 6)
+        file("DCIM/Camera/IMG_2041.jpg", 3_100_000, 21)
+        file("Android/data/x", 1)
+        File(phone, "Music").mkdirs()
+        file("Projects/warp.txt", 100, 8)
+    }
+
+    private fun filesList(c: ActivityController<LauncherActivity>) = find(root(c), ListView::class.java)!!
+    private fun fileNames(c: ActivityController<LauncherActivity>) =
+        (0 until filesList(c).adapter.count).map { (filesList(c).adapter.getItem(it) as FileItem).name }
+
+    private fun tapFile(c: ActivityController<LauncherActivity>, name: String) {
+        filesList(c).performItemClick(null, fileNames(c).indexOf(name), 0)
+        settle()
+    }
+
+    private fun holdFile(c: ActivityController<LauncherActivity>, name: String) {
+        filesList(c).onItemLongClickListener!!.onItemLongClick(filesList(c), null, fileNames(c).indexOf(name), 0)
+        settle()
+    }
+
+    private fun shows(c: ActivityController<LauncherActivity>, label: String) =
+        find(root(c), BlockView::class.java) { it.label == label && it.isShown } != null
+
+    @Suppress("DEPRECATION")
+    private fun back(c: ActivityController<LauncherActivity>) {
+        c.get().onBackPressed()
+        settle()
+    }
+
+    private fun openFiles(): ActivityController<LauncherActivity> = start().also { press(root(it), "Files") }
+
+    @Test
+    fun filesAsksForAccessFirst() {
+        allowFiles(false)
+        val c = openFiles()
+        assertEquals(emptyList<String>(), fileNames(c))
+        shot(root(c), "phone-files-access")
+        press(root(c), "Allow file access")
+        val asked = shadowOf(c.get()).nextStartedActivity
+        assertEquals(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, asked.action)
+        c.pause()
+        someFiles()
+        c.resume()
+        settle()
+        assertFalse(shows(c, "Allow file access"))
+        assertEquals("This phone", fileNames(c).first())
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun filesAsksForAccessOnAndroid9() {
+        val c = openFiles()
+        press(root(c), "Allow file access")
+        assertEquals(FileStore.PERMISSIONS.toList(), shadowOf(c.get()).lastRequestedPermission.requestedPermissions.toList())
+        shadowOf(context as android.app.Application).grantPermissions(*FileStore.PERMISSIONS)
+        c.get().onRequestPermissionsResult(0, FileStore.PERMISSIONS, intArrayOf(0, 0))
+        settle()
+        assertEquals("This phone", fileNames(c).first())
+    }
+
+    @Test
+    fun filesOpensFoldersAndGoesBackTheSameWay() {
+        someFiles()
+        val c = openFiles()
+        // Music is empty, so it does not take up room.
+        assertEquals(listOf("This phone", "Downloads", "Camera"), fileNames(c))
+        tapFile(c, "Downloads")
+        assertEquals("Receipts", fileNames(c).first())
+        assertFalse(".secret" in fileNames(c))
+        tapFile(c, "Receipts")
+        assertEquals(listOf("coffee.pdf", "tea.pdf"), fileNames(c))
+        back(c)
+        assertTrue("notes.txt" in fileNames(c))
+        back(c)
+        assertEquals("This phone", fileNames(c).first())
+        back(c)
+        assertTrue("Primary access" in texts())
+        press(root(c), "Files")
+        tapFile(c, "Downloads")
+        press(root(c), "This phone")
+        assertEquals(listOf("Android", "DCIM", "Download", "Music", "Projects"), fileNames(c))
+        back(c)
+        assertEquals("This phone", fileNames(c).first())
+    }
+
+    @Test
+    fun filesKeepsItsFolderAndCargoWhenThePhoneTurns() {
+        someFiles()
+        val c = openFiles()
+        tapFile(c, "Downloads")
+        holdFile(c, "notes.txt")
+        press(panel(), "Move")
+        c.recreate()
+        settle()
+        assertTrue("notes.txt" in fileNames(c))
+        assertTrue(shows(c, "Cancel"))
+        // Already here, so there is nothing to put.
+        assertFalse(shows(c, "Put here"))
+        tapFile(c, "Receipts")
+        press(root(c), "Put here")
+        assertEquals(listOf("coffee.pdf", "notes.txt", "tea.pdf"), fileNames(c))
+        assertFalse(File(phone, "Download/notes.txt").exists())
+        assertFalse(shows(c, "Cancel"))
+    }
+
+    @Test
+    fun copyingNextToTheOriginalMakesASecondOne() {
+        someFiles()
+        val c = openFiles()
+        tapFile(c, "Downloads")
+        holdFile(c, "notes.txt")
+        press(panel(), "Copy")
+        press(root(c), "Put here")
+        assertTrue(fileNames(c).containsAll(listOf("notes.txt", "notes (1).txt")))
+    }
+
+    @Test
+    fun aFolderCannotGoIntoItself() {
+        someFiles()
+        val c = openFiles()
+        tapFile(c, "Downloads")
+        holdFile(c, "Receipts")
+        press(panel(), "Copy")
+        assertTrue(shows(c, "Put here"))
+        tapFile(c, "Receipts")
+        assertFalse(shows(c, "Put here"))
+    }
+
+    @Test
+    fun filesAreRenamedAndDeletedOnlyAfterASecondPress() {
+        someFiles()
+        val c = openFiles()
+        tapFile(c, "Downloads")
+        fun rename(from: String, to: String) {
+            holdFile(c, from)
+            press(panel(), "Rename")
+            find(panel(), EditText::class.java)!!.setText(to)
+            press(panel(), "Save")
+        }
+        rename("notes.txt", "tricorder.zip")
+        assertEquals(310_000L, File(phone, "Download/tricorder.zip").length())
+        rename("notes.txt", "../notes.txt")
+        assertTrue("notes.txt" in fileNames(c))
+        rename("notes.txt", "Log.txt")
+        assertTrue("Log.txt" in fileNames(c))
+        holdFile(c, "Receipts")
+        press(panel(), "Delete")
+        shot(root(c), "phone-files-delete")
+        assertTrue(File(phone, "Download/Receipts/tea.pdf").exists())
+        press(panel(), "Delete for good")
+        assertFalse(File(phone, "Download/Receipts").exists())
+        assertFalse("Receipts" in fileNames(c))
+    }
+
+    @Test
+    fun theAndroidFolderAndShortcutsCannotBeDeleted() {
+        someFiles()
+        val c = openFiles()
+        holdFile(c, "Downloads")
+        assertFalse(shows(c, "Delete"))
+        press(panel(), "Close")
+        tapFile(c, "This phone")
+        holdFile(c, "Android")
+        assertFalse(shows(c, "Delete") || shows(c, "Move") || shows(c, "Rename"))
+        press(panel(), "Close")
+        holdFile(c, "Projects")
+        assertTrue(shows(c, "Delete"))
+    }
+
+    @Test
+    fun keptFoldersShowInFiles() {
+        someFiles()
+        val c = openFiles()
+        tapFile(c, "This phone")
+        holdFile(c, "Projects")
+        press(panel(), "Keep in Files")
+        back(c)
+        assertEquals("Projects", fileNames(c).last())
+        holdFile(c, "Projects")
+        press(panel(), "Remove from Files")
+        assertFalse("Projects" in fileNames(c))
+        assertTrue(File(phone, "Projects/warp.txt").exists())
+    }
+
+    @Test
+    fun orderAndHiddenFilesAreRemembered() {
+        someFiles()
+        val c = openFiles()
+        tapFile(c, "Downloads")
+        press(root(c), "Order")
+        press(panel(), "Largest first")
+        assertEquals("Receipts", fileNames(c)[0])
+        assertTrue(fileNames(c)[1].endsWith(".mp3"))
+        press(root(c), "Order")
+        press(panel(), "Newest first")
+        assertEquals("notes.txt", fileNames(c)[1])
+        press(root(c), "Order")
+        press(panel(), "Show hidden files")
+        assertEquals(".secret", fileNames(c).last())
+    }
+
+    private fun addViewer(name: String, type: String) {
+        val component = android.content.ComponentName("com.example.$name", "com.example.$name.View")
+        val packages = shadowOf(context.packageManager)
+        packages.addOrUpdateActivity(ActivityInfo().apply {
+            packageName = component.packageName
+            this.name = component.className
+            nonLocalizedLabel = name
+            exported = true
+            applicationInfo = ApplicationInfo().also { it.packageName = packageName }
+        })
+        packages.addIntentFilterForActivity(component, android.content.IntentFilter(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addDataScheme("content")
+            addDataType(type)
+        })
+    }
+
+    @Test
+    fun filesOpenInThePickedAppFromThenOn() {
+        someFiles()
+        addViewer("Alpha", "application/pdf")
+        addViewer("Beta", "application/pdf")
+        val c = openFiles()
+        tapFile(c, "Downloads")
+        holdFile(c, "ship plans.pdf")
+        press(panel(), "Open with")
+        press(panel(), "Beta")
+        var opened = shadowOf(c.get()).nextStartedActivity
+        assertEquals("com.example.Beta", opened.component!!.packageName)
+        assertEquals("application/pdf", opened.type)
+        assertTrue(opened.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        assertEquals(0, opened.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        tapFile(c, "Receipts")
+        tapFile(c, "tea.pdf")
+        opened = shadowOf(c.get()).nextStartedActivity
+        assertEquals("com.example.Beta", opened.component!!.packageName)
+        // The other app can read the file and its name through the address it was given.
+        val resolver = context.contentResolver
+        assertEquals(45_000, resolver.openInputStream(opened.data!!)!!.use { it.readBytes().size })
+        resolver.query(opened.data!!, null, null, null, null)!!.use {
+            it.moveToFirst()
+            assertEquals("tea.pdf", it.getString(0))
+        }
+    }
+
+    @Test
+    fun theProviderNeverGivesOutTheLaunchersOwnFiles() {
+        val own = File(context.filesDir, "private.txt").apply { writeText("x") }
+        for (path in listOf(own, File(phone, "../../../../../../../../.." + own.path))) {
+            org.junit.Assert.assertThrows(java.io.FileNotFoundException::class.java) {
+                context.contentResolver.openInputStream(FileProvider.uriFor(path))
+            }
+        }
+        org.junit.Assert.assertThrows(SecurityException::class.java) {
+            FileProvider().openFile(FileProvider.uriFor(own), "rw")
+        }
+    }
+
+    private fun fileScreens(prefix: String) {
+        someFiles()
+        addVolume("card", File(phone.parentFile, "card").apply { mkdirs() }, "SanDisk SD card", primary = false)
+        val c = openFiles()
+        assertTrue("SanDisk SD card" in fileNames(c))
+        shot(root(c), "$prefix-files")
+        tapFile(c, "Downloads")
+        shot(root(c), "$prefix-files-folder")
+        holdFile(c, "ship plans.pdf")
+        shot(root(c), "$prefix-files-menu")
+        press(panel(), "Move")
+        tapFile(c, "Receipts")
+        shot(root(c), "$prefix-files-move")
+    }
+
+    @Test
+    fun screenshotsFilesPhone() = fileScreens("phone")
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-320dpi")
+    fun screenshotsFilesSmallPhone() = fileScreens("small")
+
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-420dpi")
+    fun screenshotsFilesLandscape() = fileScreens("land")
 
     private fun screens(prefix: String) {
         pinSome()
